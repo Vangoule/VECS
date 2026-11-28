@@ -20,21 +20,26 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="include\vecs\component\component.hpp" />
-    <ClInclude Include="include\vecs\component\component_manager.hpp" />
     <ClInclude Include="include\vecs\component\component_handle.hpp" />
-    <ClInclude Include="include\vecs\core\action_queue.hpp" />
-    <ClInclude Include="include\vecs\core\action.hpp" />
-    <ClInclude Include="include\vecs\core\common.hpp" />
+    <ClInclude Include="include\vecs\component\component_manager.hpp" />
     <ClInclude Include="include\vecs\component\component_storage.hpp" />
+    <ClInclude Include="include\vecs\core\action.hpp" />
+    <ClInclude Include="include\vecs\core\action_queue.hpp" />
+    <ClInclude Include="include\vecs\core\config.hpp" />
     <ClInclude Include="include\vecs\core\core.hpp" />
     <ClInclude Include="include\vecs\core\event.hpp" />
-    <ClInclude Include="include\vecs\core\events.hpp" />
     <ClInclude Include="include\vecs\core\event_manager.hpp" />
-    <ClInclude Include="include\vecs\core\manager.hpp" />
+    <ClInclude Include="include\vecs\core\events.hpp" />
+    <ClInclude Include="include\vecs\core\resources.hpp" />
+    <ClInclude Include="include\vecs\core\snapshot.hpp" />
+    <ClInclude Include="include\vecs\core\sync.hpp" />
+    <ClInclude Include="include\vecs\core\thread_pool.hpp" />
+    <ClInclude Include="include\vecs\core\type_id.hpp" />
     <ClInclude Include="include\vecs\core\universe.hpp" />
     <ClInclude Include="include\vecs\entity\entity.hpp" />
     <ClInclude Include="include\vecs\entity\entity_manager.hpp" />
     <ClInclude Include="include\vecs\system\system.hpp" />
+    <ClInclude Include="include\vecs\system\system_access.hpp" />
     <ClInclude Include="include\vecs\system\system_manager.hpp" />
     <ClInclude Include="include\vecs\vecs.hpp" />
   </ItemGroup>
@@ -43,6 +48,7 @@
     <ClCompile Include="src\vecs\core\core.cpp" />
     <ClCompile Include="src\vecs\core\action_queue.cpp" />
     <ClCompile Include="src\vecs\core\universe.cpp" />
+    <ClCompile Include="src\vecs\core\thread_pool.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>
@@ -109,9 +115,13 @@
     <SourcePath>./src/;$(SourcePath)</SourcePath>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <IncludePath>./include/;$(IncludePath)</IncludePath>
+    <SourcePath>./src/;$(SourcePath)</SourcePath>
     <LinkIncremental>true</LinkIncremental>
   </PropertyGroup>
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <IncludePath>./include/;$(IncludePath)</IncludePath>
+    <SourcePath>./src/;$(SourcePath)</SourcePath>
     <LinkIncremental>false</LinkIncremental>
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|Win32'">
@@ -156,8 +166,9 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>_DEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
     <Link>
       <SubSystem>
@@ -173,8 +184,9 @@
       <SDLCheck>true</SDLCheck>
       <PreprocessorDefinitions>NDEBUG;_LIB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <ConformanceMode>true</ConformanceMode>
-      <PrecompiledHeader>Use</PrecompiledHeader>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <PrecompiledHeaderFile>pch.h</PrecompiledHeaderFile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
     </ClCompile>
     <Link>
       <SubSystem>

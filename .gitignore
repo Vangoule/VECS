@@ -1,0 +1,27 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+ipch/
+
+# Build output
+Debug/
+Release/
+x64/
+lib32/
+lib64/
+build/
+out/
+*.obj
+*.pdb
+*.ilk
+*.exe
+*.lib
+*.exp
+*.idb
+*.tlog/
+
+# CMake
+CMakeUserPresets.json

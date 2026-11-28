@@ -1,30 +1,40 @@
 #include "vecs/core/action_queue.hpp"
 
-namespace VECS {
-	ActionQueue::ActionQueue()
-	{
-		
-	}
-
-	void ActionQueue::add(const Action& action)
-	{
-		m_actionQueue.push(action);
-	}
-
-	void ActionQueue::add(Action&& action)
-	{
-		m_actionQueue.push(std::move(action));
-	}
-
+namespace VECS
+{
 	void ActionQueue::processActions()
 	{
-		while (m_actionQueue.size() > 0)
+		/*Single buffer processed in place: actions queued while processing are appended after `count`
+		  and run on the next call. Each action is moved out (under the lock) before it runs, so appends that
+		  reallocate the buffer never move the action that is currently executing.*/
+		size_t count;
 		{
-			auto act = std::move(m_actionQueue.front());
+			std::lock_guard lock(m_lock);
+			count = m_pending.size();
+		}
+		size_t processed = 0;
 
-			act.call();
+		/*Drop processed actions even if one throws, so they are not replayed.*/
+		struct Cleanup
+		{
+			ActionQueue& queue;
+			size_t& processed;
+			~Cleanup()
+			{
+				std::lock_guard lock(queue.m_lock);
+				queue.m_pending.erase(queue.m_pending.begin(), queue.m_pending.begin() + static_cast<std::ptrdiff_t>(processed));
+			}
+		} cleanup{ *this, processed };
 
-			m_actionQueue.pop();
+		while (processed < count)
+		{
+			Action action;
+			{
+				std::lock_guard lock(m_lock);
+				action = std::move(m_pending[processed]);
+			}
+			++processed;
+			action.call();
 		}
 	}
 }

@@ -1,0 +1,96 @@
+#pragma once
+#include "config.hpp"
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <exception>
+#include <mutex>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+namespace VECS
+{
+	/* Fixed set of worker threads that run one parallelFor at a time. The calling thread works too.
+	   parallelFor never allocates. A parallelFor started from inside another one (e.g. a parallel system that
+	   calls parallelEachComponent), or while another thread's job is running, runs inline on the caller,
+	   so nesting is always safe and can never deadlock. */
+	class ThreadPool
+	{
+	public:
+		/* Hardware threads minus one, because the calling thread participates. */
+		static uint32_t defaultWorkerCount()
+		{
+			const uint32_t hardware = std::thread::hardware_concurrency();
+			return hardware > 1 ? hardware - 1 : 0;
+		}
+
+		explicit ThreadPool(uint32_t workerThreads = defaultWorkerCount());
+		~ThreadPool();
+		ThreadPool(const ThreadPool&) = delete;
+		ThreadPool& operator=(const ThreadPool&) = delete;
+
+		/* Threads that execute work, including the caller. */
+		uint32_t concurrency() const { return static_cast<uint32_t>(m_workers.size()) + 1; }
+
+		/* Calls func(begin, end) for consecutive ranges of [0, count) of at most `grain` items, spread across
+		   all threads, and returns when every range is done. Exceptions are rethrown on the caller. */
+		template<typename Function>
+		void parallelFor(uint32_t count, uint32_t grain, Function&& func)
+		{
+			if (count == 0)
+				return;
+			grain = std::max<uint32_t>(grain, 1);
+			const uint32_t chunks = (count + grain - 1) / grain;
+			if (m_workers.empty() || chunks == 1 || t_insideJob || !m_submitLock.try_lock())
+			{
+				func(0u, count);
+				return;
+			}
+
+			using Fn = std::remove_reference_t<Function>;
+			Job job;
+			job.context = &func;
+			job.invoke = [](void* context, uint32_t begin, uint32_t end) { (*static_cast<Fn*>(context))(begin, end); };
+			job.count = count;
+			job.grain = grain;
+			job.chunks = chunks;
+			submitAndWait(job);
+		}
+
+		/* True on a thread that is currently executing parallelFor work. */
+		static bool insideParallelWork() { return t_insideJob; }
+
+	private:
+		struct Job
+		{
+			void (*invoke)(void*, uint32_t, uint32_t) = nullptr;
+			void* context = nullptr;
+			uint32_t count = 0;
+			uint32_t grain = 0;
+			uint32_t chunks = 0;
+			std::atomic<uint32_t> nextChunk{ 0 };
+			std::atomic<uint32_t> completedChunks{ 0 };
+			uint32_t activeWorkers = 0; /*guarded by m_mutex*/
+			std::exception_ptr error;   /*guarded by errorLock*/
+			std::mutex errorLock;
+		};
+
+		void submitAndWait(Job& job);
+		void runChunks(Job& job);
+		void workerLoop();
+
+		std::vector<std::thread> m_workers;
+		std::mutex m_mutex;
+		std::condition_variable m_wake;
+		std::condition_variable m_done;
+		Job* m_job = nullptr;
+		uint64_t m_generation = 0;
+		bool m_stop = false;
+		std::mutex m_submitLock;
+
+		static thread_local bool t_insideJob;
+	};
+}

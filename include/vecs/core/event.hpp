@@ -1,15 +1,13 @@
 #pragma once
+#include <concepts>
 
 namespace VECS
 {
-	class Event
+	/*Empty tag base for events; derive from it to opt a type in to the event system.*/
+	struct Event
 	{
-	public:
 	};
 
 	template<typename T>
-	concept isEventType = requires(T v) {
-		{ v } -> std::convertible_to<Event>;
-	};
-
+	concept isEventType = std::derived_from<T, Event> && std::is_object_v<T> && !std::is_const_v<T>;
 }

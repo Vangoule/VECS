@@ -2,61 +2,92 @@
 
 namespace VECS
 {
-	ECS::ECS()
+	ECS::ECS(const ECSConfig& config)
+		: m_config(config),
+		  m_threadPool(config.workerThreads > 0 ? std::make_unique<ThreadPool>(config.workerThreads) : nullptr),
+		  m_systemManager(m_eventManager)
 	{
-		m_eventManager = new EventManager();
-
-		m_systemManager = new SystemManager();
-		m_systemManager->init(m_eventManager, m_universe);
+		m_systemManager.setThreadPool(m_threadPool.get());
 	}
 
-	Universe* ECS::createUniverse()
+	ECS::~ECS()
 	{
-		if (!m_universe)
-		{
-			m_universe = new Universe(m_eventManager);
-			m_universe->create();
-			m_systemManager->setUniverse(m_universe);
-			return m_universe;
-		}
-		else
-		{
-			std::cerr << "Universe must be destroyed first" << std::endl;
+		/*Systems shut down while the universe still exists.*/
+		m_systemManager.clear();
+		m_universe.reset();
+	}
+
+	Universe* ECS::createUniverse(const UniverseConfig& config)
+	{
+		if (m_universe)
 			return nullptr;
-		}
+
+		m_universe = std::make_unique<Universe>(m_eventManager, config);
+		m_universe->setThreadPool(m_threadPool.get());
+		m_systemManager.setUniverse(m_universe.get());
+		return m_universe.get();
 	}
 
 	void ECS::destroyUniverse()
 	{
-		delete m_universe;
+		m_systemManager.setUniverse(nullptr);
+		m_universe.reset();
 	}
 
-	void ECS::resetUniverse()
+	Universe* ECS::resetUniverse()
 	{
+		if (!m_universe)
+			return createUniverse();
 
+		const UniverseConfig config = m_universe->getConfig();
+		const auto reservations = m_universe->getComponentReservations();
+		destroyUniverse();
+		Universe* universe = createUniverse(config);
+		universe->applyReservations(reservations);
+		return universe;
 	}
 
-	Universe* ECS::getUniverse()
+	void ECS::flush()
 	{
-		return m_universe;
+		if (!m_universe)
+			return;
+		m_universe->tick();
+		m_eventManager.dispatchQueued();
 	}
 
-	SystemManager* ECS::getSystemManager()
+	void ECS::tick(float dt)
 	{
-		return m_systemManager;
-	}
+		if (!m_universe)
+			return;
 
-	EventManager* ECS::getEventManager()
-	{
-		return m_eventManager;
+		flush();
+
+		if (m_systemManager.hasSystems(UpdatePhase::Fixed) && m_config.fixedTimestep > 0)
+		{
+			m_accumulator += dt;
+			uint32_t steps = 0;
+			while (m_accumulator >= m_config.fixedTimestep && steps < m_config.maxFixedStepsPerTick)
+			{
+				m_systemManager.runPhase(UpdatePhase::Fixed, m_config.fixedTimestep);
+				m_accumulator -= m_config.fixedTimestep;
+				++steps;
+				if (!m_universe)
+					return;
+				flush();
+			}
+			if (m_accumulator >= m_config.fixedTimestep)
+				m_accumulator = 0.0f; /*too far behind: drop the backlog instead of spiralling*/
+		}
+
+		m_systemManager.runPhase(UpdatePhase::Variable, dt);
 	}
 
 	void ECS::tick()
 	{
-		//Process any actions on any components/entities
-		m_universe->tick();
-
-		//Update all systems, may generate new actions for the next tick.
-		m_systemManager->tick();
+		const auto now = std::chrono::steady_clock::now();
+		const float dt = m_hasLastTick ? std::chrono::duration<float>(now - m_lastTick).count() : 0.0f;
+		m_lastTick = now;
+		m_hasLastTick = true;
+		tick(dt);
 	}
 }
