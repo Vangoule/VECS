@@ -73,6 +73,8 @@
     <ClCompile Include="..\src\vecs\core\core.cpp" />
     <ClCompile Include="..\src\vecs\core\system_manager.cpp" />
     <ClCompile Include="..\src\vecs\core\thread_pool.cpp" />
+    <ClCompile Include="..\src\vecs\core\thread_state.cpp" />
+    <ClCompile Include="..\src\vecs\component\runtime_storage.cpp" />
     <ClCompile Include="..\src\vecs\core\universe.cpp" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

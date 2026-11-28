@@ -8,6 +8,7 @@
 #include "../entity/entity.hpp"
 #include "component.hpp"
 #include "component_handle.hpp"
+#include "runtime_component.hpp"
 
 #include <algorithm>
 #include <array>
@@ -33,12 +34,8 @@ namespace VECS
 		  single locked buffer, so worker threads do not contend. A thread always uses the same shard.*/
 		inline constexpr uint32_t REQUEST_SHARDS = 16;
 
-		inline uint32_t threadShard()
-		{
-			static std::atomic<uint32_t> next{ 0 };
-			thread_local const uint32_t shard = next.fetch_add(1, std::memory_order_relaxed) % REQUEST_SHARDS;
-			return shard;
-		}
+		/*This thread's shard. Defined in the library (not inline) so every module sees the same value.*/
+		VECS_API uint32_t threadShard();
 	}
 
 	/*How storages behave when applying requests: the Universe's growth policy and its overflow reporter.*/
@@ -168,6 +165,27 @@ namespace VECS
 		/*Records how many queued requests the next applyPending processes (requests queued while applying wait a tick).*/
 		virtual void beginApply() = 0;
 		virtual void applyPending(ComponentManager& manager, const EntityManager& entities, const StoragePolicy& policy) = 0;
+
+		/* ---- type-erased access (run-time types, raw queries, editors, serializers) ---- */
+		virtual uint32_t componentSize() const = 0;
+		virtual uint32_t componentAlignment() const = 0;
+		/*The run-time type description, or nullptr for a C++ component type.*/
+		virtual const RuntimeComponentType* runtimeType() const { return nullptr; }
+		/*The entity's component or nullptr.*/
+		virtual void* getRaw(Entity ent) = 0;
+		const void* getRaw(Entity ent) const { return const_cast<SparseSet*>(this)->getRaw(ent); }
+		/*Start of the dense component array (componentSize() bytes per slot, slot i belongs to entities()[i]).*/
+		virtual void* rawData() = 0;
+		/*Attaches a copy of `source` (a component of this type), or a default one when source is nullptr, and emits
+		  the attach event. Returns the stored component, or nullptr if the entity already has one or the type
+		  cannot be copied / default constructed.*/
+		virtual void* emplaceRaw(ComponentManager& manager, Entity ent, const void* source) = 0;
+		/*Deferred versions, thread-safe. With `fixed`, fail instead of growing the request buffer.*/
+		virtual bool queueAttachRaw(Entity ent, const void* source, bool fixed) = 0;
+		virtual bool queueDetachRaw(Entity ent, bool fixed) = 0;
+		/*True if attaching for this entity fits in already allocated memory.*/
+		virtual bool canEmplaceWithoutAllocating(Entity ent) const = 0;
+		virtual void reserveComponents(size_t count) = 0;
 
 		/* ---- snapshots ---- */
 		virtual bool triviallyCopyable() const = 0;
@@ -463,7 +481,7 @@ namespace VECS
 		}
 
 		/*True if emplacing for this entity fits in the already allocated memory.*/
-		bool canEmplaceWithoutAllocating(Entity ent) const
+		bool canEmplaceWithoutAllocating(Entity ent) const override
 		{
 			return m_components.size() < m_components.capacity()
 				&& m_entities.size() < m_entities.capacity()
@@ -486,6 +504,40 @@ namespace VECS
 		}
 
 		size_t capacity() const override { return m_components.capacity(); }
+
+		/* ---- type-erased access ---- */
+
+		uint32_t componentSize() const override { return static_cast<uint32_t>(sizeof(ComponentType)); }
+		uint32_t componentAlignment() const override { return static_cast<uint32_t>(alignof(ComponentType)); }
+		void* getRaw(Entity ent) override { return get(ent); }
+		void* rawData() override { return m_components.data(); }
+		void reserveComponents(size_t count) override { reserve(count); }
+
+		/*Defined in component_manager.hpp (needs the complete ComponentManager).*/
+		void* emplaceRaw(ComponentManager& manager, Entity ent, const void* source) override;
+
+		/*Raw attaches copy from a component of this type, or default construct one when there is no data.*/
+		static bool supportsRawAttach(const void* source)
+		{
+			const bool supported = source ? std::is_copy_constructible_v<ComponentType> : std::is_default_constructible_v<ComponentType>;
+			VECS_ASSERT(supported, "Raw attach needs a copyable (or, without data, default constructible) component type");
+			return supported;
+		}
+
+		bool queueAttachRaw(Entity ent, const void* source, bool fixed) override
+		{
+			if (!supportsRawAttach(source))
+				return false;
+			if constexpr (std::is_copy_constructible_v<ComponentType>)
+				if (source)
+					return queueAttach(ent, ComponentType(*static_cast<const ComponentType*>(source)), fixed);
+			if constexpr (std::is_default_constructible_v<ComponentType>)
+				return queueAttach(ent, ComponentType{}, fixed);
+			else
+				return false;
+		}
+
+		bool queueDetachRaw(Entity ent, bool fixed) override { return queueDetach(ent, fixed); }
 
 		size_t memoryUsage() const override
 		{
@@ -676,4 +728,11 @@ namespace VECS
 		size_t m_applyCount = 0;
 		mutable SpinLock m_pendingLock;
 	};
+
+	namespace detail
+	{
+		/*Creates the storage of a run-time component type (implemented in the library). Returns nullptr if the
+		  description is invalid (empty name, zero size, alignment not a power of two, size not a multiple of it).*/
+		VECS_API std::unique_ptr<SparseSet> createRuntimeStorage(const RuntimeComponentDesc& desc);
+	}
 }

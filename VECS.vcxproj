@@ -34,6 +34,7 @@
     <ClInclude Include="include\vecs\core\snapshot.hpp" />
     <ClInclude Include="include\vecs\core\sync.hpp" />
     <ClInclude Include="include\vecs\core\thread_pool.hpp" />
+    <ClInclude Include="include\vecs\component\runtime_component.hpp" />
     <ClInclude Include="include\vecs\core\type_id.hpp" />
     <ClInclude Include="include\vecs\core\universe.hpp" />
     <ClInclude Include="include\vecs\entity\entity.hpp" />
@@ -49,6 +50,8 @@
     <ClCompile Include="src\vecs\core\action_queue.cpp" />
     <ClCompile Include="src\vecs\core\universe.cpp" />
     <ClCompile Include="src\vecs\core\thread_pool.cpp" />
+    <ClCompile Include="src\vecs\core\thread_state.cpp" />
+    <ClCompile Include="src\vecs\component\runtime_storage.cpp" />
   </ItemGroup>
   <PropertyGroup Label="Globals">
     <VCProjectVersion>16.0</VCProjectVersion>

@@ -20,7 +20,8 @@ namespace VECS
 	  never declares access behaves exactly like a sequential loop.
 	  Registering/removing systems is main-thread only; it is allowed from inside an exclusive system's
 	  tick and takes effect from the next phase (a removed system is shut down immediately and not ticked again).*/
-	class SystemManager
+	VECS_DLL_WARNINGS_PUSH
+	class VECS_API SystemManager
 	{
 	public:
 		explicit SystemManager(EventManager& eventManager) : m_eventManager(eventManager) {}
@@ -112,4 +113,5 @@ namespace VECS
 		bool m_dirty = true;
 		uint32_t m_running = 0;
 	};
+	VECS_DLL_WARNINGS_POP
 }

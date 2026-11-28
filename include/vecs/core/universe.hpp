@@ -1,5 +1,6 @@
 #pragma once
 #include "../component/component_manager.hpp"
+#include "../component/runtime_component.hpp"
 #include "../entity/entity_manager.hpp"
 #include "../system/system_access.hpp"
 #include "action_queue.hpp"
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <memory>
 #include <concepts>
 #include <mutex>
 #include <span>
@@ -189,7 +191,8 @@ namespace VECS
 	  Memory: by default every container grows on demand. Call reserve() / reserveComponents() (or pass
 	  UniverseConfig::reserve) during loading to preallocate; within the reserved capacity no operation
 	  allocates. GrowthPolicy::Fixed turns the reservation into a hard limit.*/
-	class Universe
+	VECS_DLL_WARNINGS_PUSH
+	class VECS_API Universe
 	{
 	public:
 		explicit Universe(EventManager& eventManager, const UniverseConfig& config = {});
@@ -300,6 +303,81 @@ namespace VECS
 		template<typename Function>
 		bool defer(Function&& func);
 
+		/* ---------------- Run-time component types and raw access ----------------
+		  See runtime_component.hpp. Every function takes a type ID: a run-time type's ID, or typeHash<T> for a
+		  C++ type whose storage exists. Same rules as the typed API: *Now functions are immediate (main thread,
+		  not inside a query over the type), the others are deferred and thread-safe. */
+
+		/*Registers a run-time component type and creates its storage. Returns its ID, or 0 if the description
+		  is invalid or the ID is already used by a different type. Registering an identical type again is
+		  allowed and returns the same ID. Types stay registered for the universe's lifetime.*/
+		uint64_t registerRuntimeComponent(const RuntimeComponentDesc& desc);
+
+		/*Every run-time type registered in this universe, in registration order.*/
+		std::vector<RuntimeComponentType> getRuntimeComponents() const;
+
+		/*Layout of a type with a storage, or a null info.*/
+		ComponentTypeInfo getComponentTypeInfo(uint64_t typeId) const;
+
+		/*Attaches a copy of `data` (componentSize bytes; nullptr = the type's default value) immediately.
+		  Returns the stored component, or nullptr if the entity is dead, already has one or the type is unknown.*/
+		void* attachComponentRawNow(Entity ent, uint64_t typeId, const void* data = nullptr);
+
+		/*Queues the attach (data is copied now). Returns false if the entity is dead, the type is unknown or
+		  (Fixed) the request buffer is full. Thread-safe.*/
+		bool attachComponentRaw(Entity ent, uint64_t typeId, const void* data = nullptr);
+
+		bool detachComponentRawNow(Entity ent, uint64_t typeId);
+
+		/*Queues the detach. Thread-safe.*/
+		bool detachComponentRaw(Entity ent, uint64_t typeId);
+
+		bool hasComponentRaw(Entity ent, uint64_t typeId) const;
+
+		/*Pointer to the entity's component or nullptr. getComponentRaw is read-write (checked as writes(typeId)
+		  in systems), readComponentRaw read-only.*/
+		void* getComponentRaw(Entity ent, uint64_t typeId);
+		const void* readComponentRaw(Entity ent, uint64_t typeId);
+
+		/*reserveComponents for a type known by ID. Returns false if the type has no storage.*/
+		bool reserveComponentsRaw(uint64_t typeId, uint32_t count);
+
+		/*group<Ts...>() for types known by ID (every type needs a storage). Returns nullptr on conflict.*/
+		Group* groupRaw(std::span<const uint64_t> typeIds);
+
+		/*Calls func(context, chunk) for every batch of entities matching the query (see RawChunk). Batches hold at
+		  most `chunkSize` entities (0 = 256, or the whole range when contiguous). Works for any combination of
+		  types: it is fastest (contiguous columns, no lookups) for a single type or an owning group of exactly
+		  the queried types. Returns false (and calls nothing) if the query names no types or too many.
+		  Structural changes inside func must use the deferred API.*/
+		bool eachChunkRaw(const RawQuery& query, RawChunkFunction func, void* context, uint32_t chunkSize = 0);
+
+		/*Same with any callable taking (const RawChunk&).*/
+		template<typename Function>
+			requires std::invocable<Function&, const RawChunk&>
+		bool eachChunkRaw(const RawQuery& query, Function&& func, uint32_t chunkSize = 0)
+		{
+			using Fn = std::remove_reference_t<Function>;
+			return eachChunkRaw(query, [](void* context, const RawChunk& chunk) { (*static_cast<Fn*>(context))(chunk); },
+				static_cast<void*>(std::addressof(func)), chunkSize);
+		}
+
+		/*Calls func(Entity, void* const* components) per matching entity; components[c] is query.components[c].*/
+		template<typename Function>
+			requires std::invocable<Function&, Entity, void* const*>
+		bool eachEntityRaw(const RawQuery& query, Function&& func)
+		{
+			return eachChunkRaw(query, [&func](const RawChunk& chunk) {
+				void* components[MAX_RAW_QUERY_COMPONENTS];
+				for (uint32_t i = 0; i < chunk.count; ++i)
+				{
+					for (uint32_t c = 0; c < chunk.columnCount; ++c)
+						components[c] = chunk.component(c, i);
+					func(chunk.entities[i], static_cast<void* const*>(components));
+				}
+			});
+		}
+
 		/* ---------------- Groups ---------------- */
 
 		/*Creates (or returns) an owning group: entities with all of ComponentTypes are kept packed at the front
@@ -363,7 +441,7 @@ namespace VECS
 		{
 			uint64_t typeId;
 			uint32_t count;
-			void (*apply)(Universe&, uint32_t);
+			void (*apply)(Universe&, uint32_t); /*nullptr = reserveComponentsRaw(typeId, count)*/
 		};
 		const std::vector<ComponentReservation>& getComponentReservations() const { return m_componentReservations; }
 		void applyReservations(const std::vector<ComponentReservation>& reservations);
@@ -500,6 +578,7 @@ namespace VECS
 		ResourceStore m_resources;
 		std::vector<ComponentReservation> m_componentReservations;
 	};
+	VECS_DLL_WARNINGS_POP
 
 	/* ======================== Implementation ======================== */
 

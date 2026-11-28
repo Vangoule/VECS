@@ -105,6 +105,41 @@ std::puts(universe->debugReport().c_str());        // per-type counts, capacitie
 - They are only valid for the same build. To load into a fresh universe, `registerComponents<...>()` and create the same groups and resources first.
 - Bulk operations: `createEntities(span)`, `attachComponents<T>(span, value)` and `attachComponentsWith<T>(span, make)`.
 
+### Run-time component types and raw access
+Components that are not C++ types, such as a scripting language's blittable structs, are described by data and stored like any other component (packed, 64-byte aligned, groups, snapshots):
+
+```cpp
+const uint64_t health = universe->registerRuntimeComponent({
+	.name = "Managed:Game.Health",            // ID = runtimeTypeId(name) unless .id is given
+	.size = 8, .alignment = 4,
+	.defaultValue = &defaults,                // optional; otherwise zero-filled
+});
+void* h = universe->attachComponentRawNow(e, health, &data);   // or attachComponentRaw (deferred, thread-safe)
+universe->getComponentRaw(e, health);                           // readComponentRaw for read-only access
+universe->detachComponentRawNow(e, health);
+```
+
+- Run-time components are plain bytes: VECS copies them with `memcpy` and never constructs or destroys them.
+- Attaching and detaching them emits `Events::RuntimeComponentAttached` / `RuntimeComponentDetached` with the type ID.
+- Every `*Raw` function also works for C++ types by `typeHash<T>` once their storage exists (`registerComponents<T>()`), and C++ types still emit their typed events. This lets editors and serializers work purely by type ID.
+- `getComponentTypeInfo(id)` returns the name, size and alignment of any registered type. `getRuntimeComponents()` lists the run-time ones, and `ECS::resetUniverse()` re-registers them.
+- `reserveComponentsRaw(id, n)` and `groupRaw(ids)` are the by-ID versions of `reserveComponents<T>` and `group<Ts...>()`.
+
+Raw queries hand out **batches**, so a foreign-language callback is crossed once per chunk, not once per entity:
+
+```cpp
+const uint64_t ids[] = { health, VECS::typeHash<Position> };
+universe->eachChunkRaw({ .components = ids, .exclude = {}, .writeMask = 0b01 }, [](const VECS::RawChunk& chunk) {
+	for (uint32_t i = 0; i < chunk.count; ++i)
+		static_cast<Health*>(chunk.component(0, i))->hp += 1;   // column 0 written, column 1 read-only
+});
+```
+
+- A raw query works for any combination of types and up to 64 columns.
+- For a single type, or an owning group of exactly the queried types (with no exclusions), the columns are `contiguous`, so entity `i` is at `columns[c] + i * strides[c]`. Otherwise each column carries the entities' `slots`. `chunk.component(c, i)` handles both cases.
+- There is also a non-template overload, `eachChunkRaw(query, void (*)(void*, const RawChunk&), context, chunkSize)`, for C interop. `eachEntityRaw` calls a function once per entity.
+- Systems declare access by ID with `access.reads(id)` / `access.writes(id)`. In debug builds, raw access is checked against that declaration, just like typed access.
+
 ## Strict mode: trivial components only
 Components are fastest when they are **trivially copyable**: storage then moves and swaps them with plain memory copies, and they own no heap memory. Constructors and `= 0` initialisers are fine; virtual functions and members like `std::string`, `std::vector` or `std::unique_ptr` are not.
 
@@ -158,6 +193,7 @@ Every translation unit must agree on these, so set them in the build, not in a s
 | `VECS_REQUIRE_TRIVIAL_COMPONENTS` | Strict mode (see above). |
 | `VECS_ACTION_INLINE_SIZE` | Bytes of inline storage per `defer` action (default 56). |
 | `VECS_COMPONENT_ALIGNMENT` | Alignment of component arrays (default 64). |
+| `VECS_SHARED` / `VECS_EXPORTS` | Shared-library build (see below). `VECS_API` can also be predefined. |
 
 ## Building
 - **CMake:**
@@ -166,6 +202,10 @@ Every translation unit must agree on these, so set them in the build, not in a s
   ```
   - Options: `-DVECS_SANITIZE=address|undefined|thread`, `-DVECS_BUILD_BENCHMARKS=ON` (Windows) and `-DVECS_WARNINGS_AS_ERRORS=ON`.
   - Consume it with `add_subdirectory(VECS)` or FetchContent, or install it and use `find_package(VECS)`. Either way, link `VECS::vecs`.
+- **Shared library:** `-DVECS_BUILD_SHARED=ON` builds `vecs` as a DLL / `.so`, and consumers get `VECS_SHARED` automatically. To compile VECS into your own DLL instead (an engine DLL used by game modules), define `VECS_SHARED` everywhere and `VECS_EXPORTS` only for that DLL.
+  - All of VECS's per-thread state lives in the library, not in headers: declared-access checks, deferred-request shards and the thread-pool flags. Systems and queries compiled into another module therefore behave exactly like local ones. The `dll_shared_library` test checks this.
+  - Build every module with the same compiler and configuration (it is a C++ interface).
+  - Storages of C++ types have their vtable in the module that created them, so destroy universes holding a module's types before unloading that module.
 - **Visual Studio:** `VECS.sln` contains the library, the tests, the stress test, the strict-mode test and the benchmark. Use the x64 configurations.
 - **CI:** `.github/workflows/ci.yml` builds and tests MSVC (Debug, Release, ASan), GCC 13 (Release, ASan+UBSan) and Clang 18 (Release, TSan).
 

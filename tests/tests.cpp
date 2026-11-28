@@ -1452,6 +1452,337 @@ TEST(debug_report_lists_components)
 	CHECK(report.find("resources  1") != std::string::npos);
 }
 
+/* ---------------- Run-time component types and raw access ---------------- */
+
+/*The layout a scripting language would describe at run time; C++ only uses it to read the bytes back.*/
+struct RtHealthLayout
+{
+	int32_t hp;
+	float regen;
+};
+
+static RuntimeComponentDesc rtHealthDesc(const RtHealthLayout* defaults = nullptr)
+{
+	return { 0, "Managed:Test.Health", sizeof(RtHealthLayout), alignof(RtHealthLayout), defaults };
+}
+
+TEST(runtime_type_registration)
+{
+	EventManager events;
+	Universe u(events);
+	const RtHealthLayout defaults{ 100, 0.5f };
+	const uint64_t id = u.registerRuntimeComponent(rtHealthDesc(&defaults));
+	CHECK(id == runtimeTypeId("Managed:Test.Health"));
+	CHECK(u.registerRuntimeComponent(rtHealthDesc()) == id); // identical again: same ID
+
+	RuntimeComponentDesc resized = rtHealthDesc();
+	resized.size = 16;
+	CHECK(u.registerRuntimeComponent(resized) == 0); // same ID, different layout
+
+	CHECK(u.registerRuntimeComponent({ 0, "", 4, 4 }) == 0);        // no name
+	CHECK(u.registerRuntimeComponent({ 0, "Zero", 0, 1 }) == 0);    // no size
+	CHECK(u.registerRuntimeComponent({ 0, "Align3", 6, 3 }) == 0);  // alignment not a power of two
+	CHECK(u.registerRuntimeComponent({ 0, "Padding", 6, 4 }) == 0); // size not a multiple of alignment
+
+	u.registerComponents<Position>();
+	CHECK(u.registerRuntimeComponent({ typeHash<Position>, "Position", 12, 4 }) == 0); // C++ type owns the ID
+
+	const ComponentTypeInfo info = u.getComponentTypeInfo(id);
+	CHECK(info && info.runtime && info.size == sizeof(RtHealthLayout) && info.name == "Managed:Test.Health");
+	const ComponentTypeInfo cpp = u.getComponentTypeInfo(typeHash<Position>);
+	CHECK(cpp && !cpp.runtime && cpp.size == sizeof(Position) && cpp.alignment == alignof(Position));
+	CHECK(!u.getComponentTypeInfo(12345));
+
+	const auto types = u.getRuntimeComponents();
+	CHECK(types.size() == 1 && types[0].id == id && types[0].defaultValue.size() == sizeof(RtHealthLayout));
+	CHECK(u.debugReport().find("Managed:Test.Health") != std::string::npos);
+}
+
+TEST(runtime_attach_get_detach)
+{
+	EventManager events;
+	Universe u(events);
+	const RtHealthLayout defaults{ 100, 0.5f };
+	const uint64_t id = u.registerRuntimeComponent(rtHealthDesc(&defaults));
+	int attached = 0, detached = 0;
+	auto s1 = events.subscribe<Events::RuntimeComponentAttached>([&](const auto& e) { attached += e.typeId == id; });
+	auto s2 = events.subscribe<Events::RuntimeComponentDetached>([&](const auto& e) {
+		detached += e.typeId == id;
+		CHECK(u.hasComponentRaw(e.entity, id)); // still attached while listeners run
+	});
+
+	Entity a = u.createEntity(), b = u.createEntity(), c = u.createEntity();
+	const RtHealthLayout value{ 7, 2.0f };
+	auto* pa = static_cast<RtHealthLayout*>(u.attachComponentRawNow(a, id, &value));
+	CHECK(pa && pa->hp == 7 && pa->regen == 2.0f);
+	CHECK(u.attachComponentRawNow(a, id, &value) == nullptr); // already has one
+	auto* pb = static_cast<RtHealthLayout*>(u.attachComponentRawNow(b, id)); // default value
+	CHECK(pb && pb->hp == 100 && pb->regen == 0.5f);
+	CHECK(attached == 2);
+	CHECK(reinterpret_cast<uintptr_t>(u.getComponentManager()->findStorage(id)->rawData()) % VECS_COMPONENT_ALIGNMENT == 0);
+
+	static_cast<RtHealthLayout*>(u.getComponentRaw(a, id))->hp = 8;
+	CHECK(static_cast<const RtHealthLayout*>(u.readComponentRaw(a, id))->hp == 8);
+	CHECK(u.hasComponentRaw(a, id) && !u.hasComponentRaw(c, id));
+	CHECK(u.getComponentRaw(c, id) == nullptr);
+	CHECK(u.attachComponentRawNow(a, 999, &value) == nullptr); // unknown type
+
+	// Detach keeps the storage packed (swap with last).
+	CHECK(u.detachComponentRawNow(a, id));
+	CHECK(!u.detachComponentRawNow(a, id));
+	CHECK(detached == 1);
+	CHECK(static_cast<RtHealthLayout*>(u.getComponentRaw(b, id))->hp == 100);
+
+	// Deferred requests are applied on tick, copying the data at request time.
+	RtHealthLayout temp{ 1, 1.0f };
+	CHECK(u.attachComponentRaw(c, id, &temp));
+	temp.hp = 999;
+	CHECK(u.detachComponentRaw(b, id));
+	Entity d = u.createEntity();
+	CHECK(u.attachComponentRaw(d, id));
+	u.destroyEntity(d); // destroyed before the tick: its attach is applied first, then it is destroyed
+	CHECK(u.pendingCount() == 4);
+	u.tick();
+	CHECK(u.pendingCount() == 0);
+	CHECK(!u.hasComponentRaw(b, id));
+	CHECK(static_cast<RtHealthLayout*>(u.getComponentRaw(c, id))->hp == 1);
+
+	// Destroying an entity detaches its run-time components.
+	u.destroyEntityNow(c);
+	CHECK(u.getComponentManager()->findStorage(id)->size() == 0);
+}
+
+TEST(raw_access_for_cpp_types)
+{
+	EventManager events;
+	Universe u(events);
+	Entity e = u.createEntity();
+	const Position p{ 1.0f, 2.0f, 3.0f };
+	CHECK(u.attachComponentRawNow(e, typeHash<Position>, &p) == nullptr); // no storage yet
+	u.registerComponents<Position, MoveOnly>();
+	int typedEvents = 0;
+	auto sub = events.subscribe<Events::ComponentAttached<Position>>([&](const auto&) { ++typedEvents; });
+	auto* raw = static_cast<Position*>(u.attachComponentRawNow(e, typeHash<Position>, &p));
+	CHECK(raw && raw == u.getComponent<Position>(e) && raw->y == 2.0f);
+	CHECK(typedEvents == 1); // C++ types emit their typed events through the raw API too
+	CHECK(u.detachComponentRawNow(e, typeHash<Position>) && !u.hasComponent<Position>(e));
+
+	CHECK(u.attachComponentRaw(e, typeHash<Position>)); // deferred, default constructed
+	u.tick();
+	CHECK(u.hasComponent<Position>(e) && u.getComponent<Position>(e)->x == 0.0f);
+
+	CHECK_ASSERTS(u.attachComponentRawNow(e, typeHash<MoveOnly>, raw)); // not copyable: cannot attach from data
+	CHECK(u.attachComponentRawNow(e, typeHash<MoveOnly>) != nullptr);  // default construction is fine
+}
+
+TEST(each_chunk_raw_queries)
+{
+	EventManager events;
+	Universe u(events);
+	const uint64_t hp = u.registerRuntimeComponent(rtHealthDesc());
+	const uint64_t pos = typeHash<Position>;
+	const uint64_t tag = typeHash<Tag>;
+	u.registerComponents<Position, Tag>();
+	int expected = 0;
+	for (int i = 0; i < 1000; ++i)
+	{
+		Entity e = u.createEntity();
+		u.emplaceComponent<Position>(e, float(i), 0.0f, 0.0f);
+		if (i % 2 == 0)
+		{
+			const RtHealthLayout h{ i, 0.0f };
+			u.attachComponentRawNow(e, hp, &h);
+		}
+		if (i % 10 == 0)
+			u.emplaceComponent<Tag>(e);
+		expected += (i % 2 == 0 && i % 10 != 0) ? 1 : 0;
+	}
+
+	// A join with an exclusion: gathered chunks of at most 256, slots per column.
+	const uint64_t both[] = { pos, hp };
+	const uint64_t without[] = { tag };
+	int seen = 0, chunks = 0;
+	bool consistent = true;
+	CHECK(u.eachChunkRaw({ both, without }, [&](const RawChunk& chunk) {
+		++chunks;
+		consistent &= !chunk.contiguous && chunk.count <= 256 && chunk.columnCount == 2;
+		for (uint32_t i = 0; i < chunk.count; ++i)
+		{
+			const auto* p = static_cast<const Position*>(chunk.component(0, i));
+			const auto* h = static_cast<const RtHealthLayout*>(chunk.component(1, i));
+			consistent &= int(p->x) == h->hp && u.getComponent<Position>(chunk.entities[i]) == p;
+			++seen;
+		}
+	}));
+	CHECK(consistent && seen == expected && chunks == (expected + 255) / 256);
+
+	// One type: contiguous columns, a single chunk by default.
+	const uint64_t onlyHp[] = { hp };
+	int total = 0;
+	CHECK(u.eachChunkRaw({ onlyHp }, [&](const RawChunk& chunk) {
+		CHECK(chunk.contiguous && chunk.slots == nullptr);
+		total += chunk.count;
+	}));
+	CHECK(total == 500);
+
+	// An owning group of exactly the queried types makes the join contiguous too; chunkSize splits it.
+	Group* group = u.groupRaw(both);
+	CHECK(group && group->size() == 500);
+	CHECK(u.groupRaw(both) == group);
+	CHECK(u.getComponentManager()->findGroup<Position>() == nullptr);
+	chunks = 0;
+	total = 0;
+	CHECK(u.eachChunkRaw({ both }, [&](const RawChunk& chunk) {
+		CHECK(chunk.contiguous);
+		++chunks;
+		total += chunk.count;
+	}, 128));
+	CHECK(chunks == 4 && total == 500);
+
+	// eachEntityRaw writes through to the typed API.
+	CHECK(u.eachEntityRaw({ both }, [](Entity, void* const* c) { static_cast<Position*>(c[0])->y = float(static_cast<RtHealthLayout*>(c[1])->hp); }));
+	bool wrote = true;
+	u.eachEntity<const Position>([&](const Position& p) { wrote &= (int(p.x) % 2 == 0) ? p.y == p.x : p.y == 0.0f; });
+	CHECK(wrote);
+
+	// Unknown types give zero chunks; an empty query is rejected.
+	const uint64_t unknown[] = { pos, 4242 };
+	CHECK(u.eachChunkRaw({ unknown }, [&](const RawChunk&) { CHECK(false); }));
+	CHECK(!u.eachChunkRaw({}, [&](const RawChunk&) {}));
+
+	// Structural changes inside a raw query assert like typed queries.
+	Entity extra = u.createEntity();
+	CHECK_ASSERTS(u.eachChunkRaw({ onlyHp }, [&](const RawChunk&) { u.attachComponentRawNow(extra, hp); }));
+}
+
+TEST(runtime_types_in_snapshots)
+{
+	EventManager events;
+	Universe u(events);
+	const uint64_t hp = u.registerRuntimeComponent(rtHealthDesc());
+	const uint64_t pair[] = { typeHash<Position>, hp };
+	u.registerComponents<Position>();
+	u.groupRaw(pair);
+	std::vector<Entity> ents;
+	for (int i = 0; i < 100; ++i)
+	{
+		Entity e = u.createEntity();
+		ents.push_back(e);
+		const RtHealthLayout h{ i, 1.0f };
+		u.attachComponentRawNow(e, hp, &h);
+		if (i % 3 == 0)
+			u.emplaceComponent<Position>(e, float(i), 0.0f, 0.0f);
+	}
+	Snapshot snap;
+	CHECK(u.saveSnapshot(snap));
+	const uint32_t groupSize = u.getComponentManager()->findStorage(hp)->group()->size();
+
+	for (int i = 0; i < 100; i += 2)
+		u.destroyEntityNow(ents[i]);
+	static_cast<RtHealthLayout*>(u.getComponentRaw(ents[1], hp))->hp = -1;
+	CHECK(u.loadSnapshot(snap));
+	bool restored = true;
+	for (int i = 0; i < 100; ++i)
+	{
+		const auto* h = static_cast<const RtHealthLayout*>(u.readComponentRaw(ents[i], hp));
+		restored &= u.isValidEntity(ents[i]) && h && h->hp == i && u.hasComponent<Position>(ents[i]) == (i % 3 == 0);
+	}
+	CHECK(restored);
+	CHECK(u.getComponentManager()->findStorage(hp)->group()->size() == groupSize);
+
+	// A universe without the run-time type cannot load it.
+	Universe missing(events);
+	missing.registerComponents<Position>();
+	CHECK(!missing.loadSnapshot(snap));
+
+	// Neither can one where the type's size changed (e.g. a script recompiled with a new field).
+	Universe changed(events);
+	changed.registerComponents<Position>();
+	RuntimeComponentDesc bigger = rtHealthDesc();
+	bigger.size = 16;
+	CHECK(changed.registerRuntimeComponent(bigger) == hp);
+	changed.groupRaw(pair);
+	CHECK(!changed.loadSnapshot(snap));
+
+	// The same registration in a fresh universe loads it.
+	Universe fresh(events);
+	fresh.registerComponents<Position>();
+	fresh.registerRuntimeComponent(rtHealthDesc());
+	fresh.groupRaw(pair);
+	CHECK(fresh.loadSnapshot(snap));
+	CHECK(static_cast<const RtHealthLayout*>(fresh.readComponentRaw(ents[42], hp))->hp == 42);
+}
+
+TEST(runtime_types_fixed_capacity_and_reset)
+{
+	ECS ecs({ .workerThreads = 0 });
+	Universe* u = ecs.createUniverse({ .reserve = { .entities = 64, .actions = 16 }, .growth = GrowthPolicy::Fixed, .assertOnOverflow = false });
+	const uint64_t hp = u->registerRuntimeComponent(rtHealthDesc());
+	Entity e = u->createEntity();
+	CHECK(u->attachComponentRawNow(e, hp) == nullptr); // Fixed: not reserved yet
+	CHECK(u->getOverflowCount() == 1);
+	CHECK(u->reserveComponentsRaw(hp, 32));
+	CHECK(!u->reserveComponentsRaw(777, 32));
+
+	std::vector<Entity> ents(32);
+	CHECK(u->createEntities(ents) == 32);
+	const size_t before = g_allocations.load();
+	for (Entity x : ents)
+		u->attachComponentRawNow(x, hp);
+	for (int i = 0; i < 16; ++i)
+		u->detachComponentRaw(ents[i], hp);
+	u->tick();
+	for (int i = 0; i < 16; ++i)
+		u->attachComponentRaw(ents[i], hp);
+	u->tick();
+	CHECK(g_allocations.load() - before == 0); // within the reservation nothing allocates
+	CHECK(u->getComponentManager()->findStorage(hp)->size() == 32);
+	CHECK(u->attachComponentRawNow(e, hp) == nullptr); // 33rd: over the limit
+	CHECK(u->getOverflowCount() == 2);
+
+	// resetUniverse keeps run-time types and their reservations.
+	Universe* fresh = ecs.resetUniverse();
+	CHECK(fresh->getComponentTypeInfo(hp).runtime);
+	CHECK(fresh->getComponentManager()->findStorage(hp)->capacity() >= 32);
+	CHECK(fresh->attachComponentRawNow(fresh->createEntity(), hp) != nullptr);
+}
+
+TEST(system_access_by_type_id)
+{
+	SystemAccess a, b;
+	const uint64_t hp = runtimeTypeId("Managed:Test.Health");
+	a.writes(hp).reads<Position>();
+	b.reads(hp);
+	CHECK(a.conflictsWith(b));
+	CHECK(a.canWrite(hp) && b.canRead(hp) && !b.canWrite(hp));
+	CHECK(a.readTypes().size() == 1 && a.writeTypes().size() == 1);
+	CHECK(SystemAccess().reads(typeHash<Position>).canRead(typeHash<Position>));
+
+	ECS ecs({ .workerThreads = 2 });
+	Universe* u = ecs.createUniverse();
+	u->registerRuntimeComponent(rtHealthDesc());
+	Entity e = u->createEntity();
+	u->attachComponentRawNow(e, hp);
+	auto* sm = ecs.getSystemManager();
+	const uint64_t q[] = { hp };
+	int regen = 0;
+	auto& reader = sm->addSystem<AccessSystem>([&](SystemAccess& acc) { acc.reads(hp); },
+		[&] { u->eachChunkRaw({ q, {}, 0 }, [&](const RawChunk& c) { regen += static_cast<const RtHealthLayout*>(c.component(0, 0))->hp == 0; }); });
+	ecs.tick(0.016f);
+	CHECK(regen == 1);
+#if VECS_DEBUG_CHECKS
+	auto& cheat = sm->addSystem<AccessSystem>([&](SystemAccess& acc) { acc.reads(hp); },
+		[&] { u->getComponentRaw(e, hp); }); // writes without declaring
+	CHECK_ASSERTS(ecs.tick(0.016f));
+	sm->removeSystem(&cheat);
+	auto& cheatQuery = sm->addSystem<AccessSystem>([&](SystemAccess& acc) { acc.reads(hp); },
+		[&] { u->eachChunkRaw({ q }, [](const RawChunk&) {}); }); // default writeMask writes everything
+	CHECK_ASSERTS(ecs.tick(0.016f));
+	sm->removeSystem(&cheatQuery);
+#endif
+	sm->removeSystem(&reader);
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);

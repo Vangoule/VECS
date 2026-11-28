@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <vector>
@@ -37,6 +38,25 @@ namespace VECS
 			(add(m_writes, typeHash<std::remove_const_t<Ts>>), ...);
 			return *this;
 		}
+
+		/*Read-only / read-write access to a type known only by its ID (run-time component types such as
+		  scripting-language components, or C++ types looked up by typeHash).*/
+		SystemAccess& reads(uint64_t typeId)
+		{
+			m_declared = true;
+			add(m_reads, typeId);
+			return *this;
+		}
+
+		SystemAccess& writes(uint64_t typeId)
+		{
+			m_declared = true;
+			add(m_writes, typeId);
+			return *this;
+		}
+
+		std::span<const uint64_t> readTypes() const { return m_reads; }
+		std::span<const uint64_t> writeTypes() const { return m_writes; }
 
 		/*Touches no shared ECS data (e.g. only queues events); can run alongside anything.*/
 		SystemAccess& none()
@@ -93,13 +113,17 @@ namespace VECS
 
 	namespace detail
 	{
-		/*The access declaration of the system running on this thread (debug checks only).*/
-		inline thread_local const SystemAccess* t_currentAccess = nullptr;
+		/*The access declaration of the system running on this thread (debug checks only). The thread-local
+		  lives in the library, not in this header, so systems defined in another DLL are checked too.*/
+		VECS_API const SystemAccess* currentAccess();
+
+		/*Sets this thread's current access declaration and returns the previous one.*/
+		VECS_API const SystemAccess* exchangeCurrentAccess(const SystemAccess* access);
 
 		struct AccessScope
 		{
-			explicit AccessScope(const SystemAccess* access) : previous(t_currentAccess) { t_currentAccess = access; }
-			~AccessScope() { t_currentAccess = previous; }
+			explicit AccessScope(const SystemAccess* access) : previous(exchangeCurrentAccess(access)) {}
+			~AccessScope() { exchangeCurrentAccess(previous); }
 			AccessScope(const AccessScope&) = delete;
 			AccessScope& operator=(const AccessScope&) = delete;
 			const SystemAccess* previous;
@@ -109,13 +133,29 @@ namespace VECS
 		inline void checkAccess()
 		{
 #if VECS_DEBUG_CHECKS
-			if (const SystemAccess* access = t_currentAccess)
+			if (const SystemAccess* access = currentAccess())
 			{
 				if constexpr (std::is_const_v<T>)
 					VECS_ASSERT(access->canRead(typeHash<T>), "System reads a type it did not declare in declareAccess (reads<T>/writes<T>)");
 				else
 					VECS_ASSERT(access->canWrite(typeHash<T>), "System writes a type it did not declare in declareAccess (use writes<T>, or query const T)");
 			}
+#endif
+		}
+
+		/*checkAccess for a type known only by ID (run-time component types, raw queries).*/
+		inline void checkAccessRaw(uint64_t typeId, bool write)
+		{
+#if VECS_DEBUG_CHECKS
+			if (const SystemAccess* access = currentAccess())
+			{
+				if (write)
+					VECS_ASSERT(access->canWrite(typeId), "System writes a type it did not declare in declareAccess (writes(typeId))");
+				else
+					VECS_ASSERT(access->canRead(typeId), "System reads a type it did not declare in declareAccess (reads(typeId))");
+			}
+#else
+			(void)typeId; (void)write;
 #endif
 		}
 	}

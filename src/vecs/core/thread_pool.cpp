@@ -2,7 +2,15 @@
 
 namespace VECS
 {
-	thread_local bool ThreadPool::t_insideJob = false;
+	namespace
+	{
+		thread_local bool t_insideJob = false;
+	}
+
+	bool ThreadPool::insideParallelWork()
+	{
+		return t_insideJob;
+	}
 
 	ThreadPool::ThreadPool(uint32_t workerThreads)
 	{

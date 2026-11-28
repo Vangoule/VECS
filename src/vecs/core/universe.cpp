@@ -1,13 +1,14 @@
 #include "vecs/core/universe.hpp"
 
 #include <cstdio>
+#include <optional>
 
 namespace VECS
 {
 	namespace
 	{
 		constexpr uint32_t SNAPSHOT_MAGIC = 0x53434556; /*"VECS"*/
-		constexpr uint32_t SNAPSHOT_VERSION = 1;
+		constexpr uint32_t SNAPSHOT_VERSION = 2; /*2: component size stored per type*/
 
 		struct SnapshotHeader
 		{
@@ -52,7 +53,286 @@ namespace VECS
 	void Universe::applyReservations(const std::vector<ComponentReservation>& reservations)
 	{
 		for (const auto& r : reservations)
-			r.apply(*this, r.count);
+		{
+			if (r.apply)
+				r.apply(*this, r.count);
+			else
+				reserveComponentsRaw(r.typeId, r.count);
+		}
+	}
+
+	/* ---------------- Run-time component types and raw access ---------------- */
+
+	uint64_t Universe::registerRuntimeComponent(const RuntimeComponentDesc& desc)
+	{
+		assertImmediateAllowed();
+		SparseSet* storage = m_componentManager.registerRuntimeComponent(desc);
+		if (!storage)
+			return 0;
+		storage->reservePending(m_config.reserve.actions);
+		return storage->typeId();
+	}
+
+	std::vector<RuntimeComponentType> Universe::getRuntimeComponents() const
+	{
+		std::vector<RuntimeComponentType> types;
+		for (const SparseSet* storage : m_componentManager.storages())
+			if (const RuntimeComponentType* type = storage->runtimeType())
+				types.push_back(*type);
+		return types;
+	}
+
+	ComponentTypeInfo Universe::getComponentTypeInfo(uint64_t typeId) const
+	{
+		const SparseSet* storage = m_componentManager.findStorage(typeId);
+		if (!storage)
+			return {};
+		return { storage->typeId(), storage->typeName(), storage->componentSize(), storage->componentAlignment(), storage->runtimeType() != nullptr };
+	}
+
+	void* Universe::attachComponentRawNow(Entity ent, uint64_t typeId, const void* data)
+	{
+		assertImmediateAllowed();
+		if (!isValidEntity(ent))
+			return nullptr;
+		SparseSet* storage = m_componentManager.findStorage(typeId);
+		if (!storage)
+			return nullptr;
+		if (isFixed())
+		{
+			if (storage->contains(ent))
+				return nullptr;
+			if (!storage->canEmplaceWithoutAllocating(ent))
+			{
+				reportOverflow("VECS: component storage is at its reserved capacity (GrowthPolicy::Fixed)");
+				return nullptr;
+			}
+		}
+		return storage->emplaceRaw(m_componentManager, ent, data);
+	}
+
+	bool Universe::attachComponentRaw(Entity ent, uint64_t typeId, const void* data)
+	{
+		if (!isValidEntity(ent))
+			return false;
+		SparseSet* storage = m_componentManager.findStorage(typeId);
+		if (!storage)
+			return false;
+		if (!storage->queueAttachRaw(ent, data, isFixed()))
+		{
+			reportOverflow("VECS: deferred request buffer is at its reserved capacity (GrowthPolicy::Fixed)");
+			return false;
+		}
+		return true;
+	}
+
+	bool Universe::detachComponentRawNow(Entity ent, uint64_t typeId)
+	{
+		assertImmediateAllowed();
+		return isValidEntity(ent) && m_componentManager.detachRaw(ent, typeId);
+	}
+
+	bool Universe::detachComponentRaw(Entity ent, uint64_t typeId)
+	{
+		if (!isValidEntity(ent))
+			return false;
+		SparseSet* storage = m_componentManager.findStorage(typeId);
+		if (!storage)
+			return true; /*nothing of this type exists, so there is nothing to detach*/
+		if (!storage->queueDetachRaw(ent, isFixed()))
+		{
+			reportOverflow("VECS: deferred request buffer is at its reserved capacity (GrowthPolicy::Fixed)");
+			return false;
+		}
+		return true;
+	}
+
+	bool Universe::hasComponentRaw(Entity ent, uint64_t typeId) const
+	{
+		const SparseSet* storage = m_componentManager.findStorage(typeId);
+		return storage && storage->contains(ent);
+	}
+
+	void* Universe::getComponentRaw(Entity ent, uint64_t typeId)
+	{
+		detail::checkAccessRaw(typeId, true);
+		SparseSet* storage = m_componentManager.findStorage(typeId);
+		return storage ? storage->getRaw(ent) : nullptr;
+	}
+
+	const void* Universe::readComponentRaw(Entity ent, uint64_t typeId)
+	{
+		detail::checkAccessRaw(typeId, false);
+		const SparseSet* storage = m_componentManager.findStorage(typeId);
+		return storage ? storage->getRaw(ent) : nullptr;
+	}
+
+	bool Universe::reserveComponentsRaw(uint64_t typeId, uint32_t count)
+	{
+		assertImmediateAllowed();
+		SparseSet* storage = m_componentManager.findStorage(typeId);
+		if (!storage)
+			return false;
+		storage->reserveComponents(count);
+		storage->reservePages(m_config.reserve.entities > 0 ? m_config.reserve.entities : count);
+		storage->reservePending(m_config.reserve.actions);
+		for (auto& r : m_componentReservations)
+		{
+			if (r.typeId == typeId)
+			{
+				r.count = std::max(r.count, count);
+				return true;
+			}
+		}
+		m_componentReservations.push_back({ typeId, count, nullptr });
+		return true;
+	}
+
+	Group* Universe::groupRaw(std::span<const uint64_t> typeIds)
+	{
+		assertImmediateAllowed();
+		if (typeIds.size() < 2 || typeIds.size() > MAX_RAW_QUERY_COMPONENTS)
+			return nullptr;
+		SparseSet* owned[MAX_RAW_QUERY_COMPONENTS];
+		for (size_t i = 0; i < typeIds.size(); ++i)
+		{
+			owned[i] = m_componentManager.findStorage(typeIds[i]);
+			if (!owned[i])
+				return nullptr;
+		}
+		return m_componentManager.group(std::span<SparseSet* const>(owned, typeIds.size()));
+	}
+
+	bool Universe::eachChunkRaw(const RawQuery& query, RawChunkFunction func, void* context, uint32_t chunkSize)
+	{
+		const size_t columnCount = query.components.size();
+		if (columnCount == 0 || columnCount > MAX_RAW_QUERY_COMPONENTS || query.exclude.size() > MAX_RAW_QUERY_COMPONENTS || !func)
+			return false;
+		const uint32_t n = static_cast<uint32_t>(columnCount);
+
+		SparseSet* sets[MAX_RAW_QUERY_COMPONENTS];
+		uint32_t strides[MAX_RAW_QUERY_COMPONENTS];
+		void* columns[MAX_RAW_QUERY_COMPONENTS];
+		for (uint32_t c = 0; c < n; ++c)
+		{
+			detail::checkAccessRaw(query.components[c], ((query.writeMask >> c) & 1) != 0);
+			sets[c] = m_componentManager.findStorage(query.components[c]);
+			if (!sets[c])
+				return true; /*nothing of this type exists: zero chunks*/
+			strides[c] = sets[c]->componentSize();
+		}
+		const SparseSet* excluded[MAX_RAW_QUERY_COMPONENTS];
+		uint32_t excludedCount = 0;
+		for (const uint64_t id : query.exclude)
+			if (const SparseSet* s = m_componentManager.findStorage(id))
+				excluded[excludedCount++] = s;
+
+		const SparseSet* driver = sets[0];
+		for (uint32_t c = 1; c < n; ++c)
+			if (sets[c]->size() < driver->size())
+				driver = sets[c];
+
+		/*Contiguous when every visited slot lines up: one type, or an owning group of exactly these types.*/
+		bool contiguous = excludedCount == 0 && n == 1;
+		uint32_t count = driver->size();
+		if (n > 1 && excludedCount == 0)
+		{
+			const Group* group = sets[0]->group();
+			bool allOwned = group != nullptr;
+			for (uint32_t c = 1; c < n && allOwned; ++c)
+				allOwned = sets[c]->group() == group;
+			if (allOwned && group->owned().size() == n)
+			{
+				contiguous = true;
+				count = group->size();
+			}
+		}
+		if (count == 0)
+			return true;
+
+		std::optional<SparseSet::IterationGuard> guards[MAX_RAW_QUERY_COMPONENTS];
+		for (uint32_t c = 0; c < n; ++c)
+			guards[c].emplace(*sets[c]);
+
+		RawChunk chunk;
+		chunk.columnCount = n;
+		chunk.columns = columns;
+		chunk.strides = strides;
+		chunk.contiguous = contiguous;
+
+		if (contiguous)
+		{
+			const uint32_t step = chunkSize == 0 ? count : chunkSize;
+			const Entity* entities = sets[0]->entities().data();
+			for (uint32_t begin = 0; begin < count; begin += step)
+			{
+				const uint32_t end = std::min(begin + step, count);
+				for (uint32_t c = 0; c < n; ++c)
+					columns[c] = static_cast<std::byte*>(sets[c]->rawData()) + static_cast<size_t>(begin) * strides[c];
+				chunk.entities = entities + begin;
+				chunk.count = end - begin;
+				func(context, chunk);
+			}
+			return true;
+		}
+
+		/*Gather: walk the smallest storage, keep entities that have every type, and pass their slots. Small
+		  queries use stack buffers, so typical calls do not allocate.*/
+		constexpr uint32_t STACK_CHUNK = 256;
+		constexpr uint32_t STACK_COLUMNS = 8;
+		const uint32_t step = chunkSize == 0 ? STACK_CHUNK : chunkSize;
+		Entity stackEntities[STACK_CHUNK];
+		uint32_t stackSlots[STACK_COLUMNS * STACK_CHUNK];
+		std::vector<Entity> heapEntities;
+		std::vector<uint32_t> heapSlots;
+		Entity* gathered = stackEntities;
+		uint32_t* slotStorage = stackSlots;
+		if (step > STACK_CHUNK || n > STACK_COLUMNS)
+		{
+			heapEntities.resize(step);
+			heapSlots.resize(static_cast<size_t>(step) * n);
+			gathered = heapEntities.data();
+			slotStorage = heapSlots.data();
+		}
+		uint32_t* slotColumns[MAX_RAW_QUERY_COMPONENTS];
+		for (uint32_t c = 0; c < n; ++c)
+		{
+			slotColumns[c] = slotStorage + static_cast<size_t>(c) * step;
+			columns[c] = sets[c]->rawData();
+		}
+		chunk.entities = gathered;
+		chunk.slots = slotColumns;
+
+		const Entity* entities = driver->entities().data();
+		uint32_t filled = 0;
+		for (uint32_t i = 0; i < count; ++i)
+		{
+			const Entity ent = entities[i];
+			bool skip = false;
+			for (uint32_t x = 0; x < excludedCount && !skip; ++x)
+				skip = excluded[x]->contains(ent);
+			for (uint32_t c = 0; c < n && !skip; ++c)
+			{
+				const uint32_t slot = sets[c]->slotOf(ent, i);
+				skip = slot == SparseSet::NPOS;
+				slotColumns[c][filled] = slot;
+			}
+			if (skip)
+				continue;
+			gathered[filled++] = ent;
+			if (filled == step)
+			{
+				chunk.count = filled;
+				func(context, chunk);
+				filled = 0;
+			}
+		}
+		if (filled > 0)
+		{
+			chunk.count = filled;
+			func(context, chunk);
+		}
+		return true;
 	}
 
 	size_t Universe::memoryUsage() const

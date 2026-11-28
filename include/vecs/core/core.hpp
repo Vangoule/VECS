@@ -21,7 +21,8 @@ namespace VECS
 	};
 
 	/*Top level object: owns the event manager, the thread pool, the systems and (at most) one universe.*/
-	class ECS
+	VECS_DLL_WARNINGS_PUSH
+	class VECS_API ECS
 	{
 	public:
 		explicit ECS(const ECSConfig& config = {});
@@ -35,7 +36,7 @@ namespace VECS
 		/*Destroys the universe; systems keep running only once a new one is created.*/
 		void destroyUniverse();
 
-		/*Destroys and recreates the universe with the same config and reservations
+		/*Destroys and recreates the universe with the same config, run-time component types and reservations
 		  (entity, action and component capacities), returns the new one. Resources are not kept.*/
 		Universe* resetUniverse();
 
@@ -73,4 +74,5 @@ namespace VECS
 		std::chrono::steady_clock::time_point m_lastTick{};
 		bool m_hasLastTick = false;
 	};
+	VECS_DLL_WARNINGS_POP
 }

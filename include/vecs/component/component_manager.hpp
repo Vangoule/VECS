@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace VECS
@@ -102,6 +103,7 @@ namespace VECS
 #if VECS_DEBUG_CHECKS
 			VECS_ASSERT((*slot)->typeName() == typeName<ComponentType>(),
 				"Two component types have the same type hash (same fully qualified name?)");
+			VECS_ASSERT(!(*slot)->runtimeType(), "A run-time component type was registered with this C++ type's ID");
 #endif
 			return static_cast<ComponentStorage<ComponentType>*>(slot->get());
 		}
@@ -116,6 +118,45 @@ namespace VECS
 		{
 			auto* slot = m_storages.find(typeId);
 			return slot ? slot->get() : nullptr;
+		}
+
+		const SparseSet* findStorage(uint64_t typeId) const { return const_cast<ComponentManager*>(this)->findStorage(typeId); }
+
+		/* ---------------- Run-time component types ---------------- */
+
+		/*Creates the storage of a run-time component type. Registering an identical type again returns the existing
+		  storage. Returns nullptr if the ID belongs to a different type (C++ or run-time) or the description is invalid.*/
+		SparseSet* registerRuntimeComponent(const RuntimeComponentDesc& desc)
+		{
+			const uint64_t id = desc.id != 0 ? desc.id : runtimeTypeId(desc.name);
+			if (SparseSet* existing = findStorage(id))
+			{
+				const RuntimeComponentType* type = existing->runtimeType();
+				const bool same = type && type->name == desc.name && type->size == desc.size && type->alignment == desc.alignment;
+				return same ? existing : nullptr;
+			}
+			RuntimeComponentDesc withId = desc;
+			withId.id = id;
+			std::unique_ptr<SparseSet> storage = detail::createRuntimeStorage(withId);
+			if (!storage)
+				return nullptr;
+			SparseSet* raw = storage.get();
+			m_storages[id] = std::move(storage);
+			m_list.push_back(raw);
+			return raw;
+		}
+
+		/*Type-erased attach / detach of any type with a storage (see SparseSet::emplaceRaw).*/
+		void* emplaceRaw(Entity ent, uint64_t typeId, const void* source)
+		{
+			SparseSet* storage = findStorage(typeId);
+			return storage ? storage->emplaceRaw(*this, ent, source) : nullptr;
+		}
+
+		bool detachRaw(Entity ent, uint64_t typeId)
+		{
+			SparseSet* storage = findStorage(typeId);
+			return storage && storage->removeAndNotify(ent, m_eventManager);
 		}
 
 		/*Every storage, in creation order.*/
@@ -197,10 +238,24 @@ namespace VECS
 			static_assert(sizeof...(ComponentTypes) >= 2, "A group needs at least two component types");
 			static_assert(detail::areUnique<ComponentTypes...>, "Group component types must be unique");
 			SparseSet* owned[] = { &getComponentStorage<ComponentTypes>()... };
+			return group(std::span<SparseSet* const>(owned));
+		}
+
+		/*Type-erased group over existing storages (at least two, all different). Same rules as group<Ts...>().*/
+		Group* group(std::span<SparseSet* const> owned)
+		{
+			if (owned.size() < 2)
+				return nullptr;
+			for (size_t i = 0; i < owned.size(); ++i)
+				for (size_t j = i + 1; j < owned.size(); ++j)
+					if (!owned[i] || owned[i] == owned[j])
+						return nullptr;
+			if (!owned.back())
+				return nullptr;
 
 			Group* existing = owned[0]->group();
-			if (existing && existing->owned().size() == sizeof...(ComponentTypes)
-				&& std::all_of(std::begin(owned), std::end(owned), [&](SparseSet* s) { return s->group() == existing; }))
+			if (existing && existing->owned().size() == owned.size()
+				&& std::all_of(owned.begin(), owned.end(), [&](SparseSet* s) { return s->group() == existing; }))
 				return existing;
 			for (SparseSet* storage : owned)
 			{
@@ -212,7 +267,7 @@ namespace VECS
 				storage->assertNotIterating();
 			}
 
-			auto newGroup = std::make_unique<Group>(std::vector<SparseSet*>(std::begin(owned), std::end(owned)));
+			auto newGroup = std::make_unique<Group>(std::vector<SparseSet*>(owned.begin(), owned.end()));
 			for (SparseSet* storage : owned)
 				storage->m_group = newGroup.get();
 			newGroup->build();
@@ -259,6 +314,7 @@ namespace VECS
 				if (!storage->triviallyCopyable())
 					continue;
 				writer.value(storage->typeId());
+				writer.value(storage->componentSize()); /*layout check: a type whose size changed cannot be loaded*/
 				storage->writeSnapshot(writer);
 			}
 		}
@@ -276,10 +332,12 @@ namespace VECS
 			for (uint32_t i = 0; i < count; ++i)
 			{
 				uint64_t typeId = 0;
-				if (!reader.value(typeId))
+				uint32_t size = 0;
+				if (!reader.value(typeId) || !reader.value(size))
 					return false;
 				SparseSet* storage = findStorage(typeId);
-				if (!storage || !storage->triviallyCopyable() || !storage->readSnapshot(reader, apply, allowGrow))
+				if (!storage || !storage->triviallyCopyable() || storage->componentSize() != size
+					|| !storage->readSnapshot(reader, apply, allowGrow))
 					return false;
 			}
 			return true;
@@ -306,6 +364,20 @@ namespace VECS
 		std::vector<SparseSet*> m_list;                         /*creation order, for deterministic iteration*/
 		std::vector<std::unique_ptr<Group>> m_groups;
 	};
+
+	template<isComponentType ComponentType>
+	void* ComponentStorage<ComponentType>::emplaceRaw(ComponentManager& manager, Entity ent, const void* source)
+	{
+		if (!supportsRawAttach(source))
+			return nullptr;
+		if constexpr (std::is_copy_constructible_v<ComponentType>)
+			if (source)
+				return manager.emplaceComponent<ComponentType>(ent, *static_cast<const ComponentType*>(source)) ? get(ent) : nullptr;
+		if constexpr (std::is_default_constructible_v<ComponentType>)
+			return manager.emplaceComponent<ComponentType>(ent) ? get(ent) : nullptr;
+		else
+			return nullptr;
+	}
 
 	template<isComponentType ComponentType>
 	void ComponentStorage<ComponentType>::applyPending(ComponentManager& manager, const EntityManager& entities, const StoragePolicy& policy)

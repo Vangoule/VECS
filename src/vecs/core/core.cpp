@@ -41,8 +41,11 @@ namespace VECS
 
 		const UniverseConfig config = m_universe->getConfig();
 		const auto reservations = m_universe->getComponentReservations();
+		const auto runtimeTypes = m_universe->getRuntimeComponents();
 		destroyUniverse();
 		Universe* universe = createUniverse(config);
+		for (const RuntimeComponentType& type : runtimeTypes)
+			universe->registerRuntimeComponent(type.desc());
 		universe->applyReservations(reservations);
 		return universe;
 	}

@@ -28,6 +28,21 @@ namespace VECS
 			ComponentHandle<ComponentType> component;
 		};
 
+		/*Emitted after a run-time component (registerRuntimeComponent) is attached. C++ component types emit
+		  ComponentAttached<T> instead, also when attached through the raw API.*/
+		struct RuntimeComponentAttached : public Event
+		{
+			Entity entity;
+			uint64_t typeId = 0;
+		};
+
+		/*Emitted before a run-time component is detached, while it is still accessible.*/
+		struct RuntimeComponentDetached : public Event
+		{
+			Entity entity;
+			uint64_t typeId = 0;
+		};
+
 		/*Emitted before a component is detached; the handle is valid for the duration of the callback.*/
 		template<isComponentType ComponentType>
 		struct ComponentDetached : public Event

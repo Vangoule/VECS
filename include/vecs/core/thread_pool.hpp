@@ -17,7 +17,8 @@ namespace VECS
 	   parallelFor never allocates. A parallelFor started from inside another one (e.g. a parallel system that
 	   calls parallelEachComponent), or while another thread's job is running, runs inline on the caller,
 	   so nesting is always safe and can never deadlock. */
-	class ThreadPool
+	VECS_DLL_WARNINGS_PUSH
+	class VECS_API ThreadPool
 	{
 	public:
 		/* Hardware threads minus one, because the calling thread participates. */
@@ -44,7 +45,7 @@ namespace VECS
 				return;
 			grain = std::max<uint32_t>(grain, 1);
 			const uint32_t chunks = (count + grain - 1) / grain;
-			if (m_workers.empty() || chunks == 1 || t_insideJob || !m_submitLock.try_lock())
+			if (m_workers.empty() || chunks == 1 || insideParallelWork() || !m_submitLock.try_lock())
 			{
 				func(0u, count);
 				return;
@@ -60,8 +61,9 @@ namespace VECS
 			submitAndWait(job);
 		}
 
-		/* True on a thread that is currently executing parallelFor work. */
-		static bool insideParallelWork() { return t_insideJob; }
+		/* True on a thread that is currently executing parallelFor work. Not inline: the flag is a
+		   thread-local inside the library, shared by every module. */
+		static bool insideParallelWork();
 
 	private:
 		struct Job
@@ -90,7 +92,6 @@ namespace VECS
 		uint64_t m_generation = 0;
 		bool m_stop = false;
 		std::mutex m_submitLock;
-
-		static thread_local bool t_insideJob;
 	};
+	VECS_DLL_WARNINGS_POP
 }

@@ -10,7 +10,8 @@ namespace VECS
 	/*Queue of deferred generic actions (Universe::defer), applied at a well-defined point in the tick.
 	  add/tryAdd are thread-safe; processActions must run on one thread with no concurrent adds
 	  (Universe::tick guarantees this). Actions queued while processing run on the next call.*/
-	class ActionQueue
+	VECS_DLL_WARNINGS_PUSH
+	class VECS_API ActionQueue
 	{
 	public:
 		void add(Action action)
@@ -55,4 +56,5 @@ namespace VECS
 		std::vector<Action> m_pending;
 		mutable SpinLock m_lock;
 	};
+	VECS_DLL_WARNINGS_POP
 }
