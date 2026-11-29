@@ -1,4 +1,5 @@
 #pragma once
+#include "vecs/utils/stable_sort.hpp"
 #include "../core/config.hpp"
 #include "../core/event_manager.hpp"
 #include "../core/events.hpp"
@@ -613,7 +614,11 @@ namespace VECS
 			return n + m_pending.size();
 		}
 
-		void reservePending(size_t count) override { m_pending.reserve(count); }
+		void reservePending(size_t count) override
+		{
+			m_pending.reserve(count);
+			m_sortScratch.reserve(count);
+		}
 
 		void clearPending() override
 		{
@@ -630,7 +635,7 @@ namespace VECS
 		void beginApply() override
 		{
 			/*Shards are already merged; put requests in key order so the thread that queued them doesn't matter.*/
-			std::stable_sort(m_pending.begin(), m_pending.end(), [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
+			detail::stableSort(m_pending, m_sortScratch, [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
 			m_applyCount = m_pending.size();
 		}
 
@@ -734,6 +739,7 @@ namespace VECS
 #endif
 
 		std::vector<PendingOp> m_pending;
+		std::vector<PendingOp> m_sortScratch;
 		std::array<Shard, detail::REQUEST_SHARDS> m_shards;
 		size_t m_applyCount = 0;
 		mutable SpinLock m_pendingLock;

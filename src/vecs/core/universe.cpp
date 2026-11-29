@@ -1,3 +1,4 @@
+#include "vecs/utils/stable_sort.hpp"
 #include "vecs/core/universe.hpp"
 
 #include <algorithm>
@@ -49,6 +50,7 @@ namespace VECS
 			m_componentManager.reservePending(capacity.actions);
 			std::lock_guard lock(m_destroyLock);
 			m_destroyQueue.reserve(capacity.actions);
+			m_destroySortScratch.reserve(capacity.actions);
 		}
 	}
 
@@ -377,7 +379,7 @@ namespace VECS
 		{
 			std::lock_guard lock(m_destroyLock);
 			count = m_destroyQueue.size();
-			std::stable_sort(m_destroyQueue.begin(), m_destroyQueue.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+			detail::stableSort(m_destroyQueue, m_destroySortScratch, [](const auto& a, const auto& b) { return a.first < b.first; });
 		}
 		if (count == 0)
 			return;

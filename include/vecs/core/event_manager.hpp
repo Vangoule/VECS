@@ -1,4 +1,5 @@
 #pragma once
+#include "vecs/utils/stable_sort.hpp"
 #include "action.hpp"
 #include "request_order.hpp"
 #include "config.hpp"
@@ -172,7 +173,7 @@ namespace VECS
 					return;
 				m_dispatching.swap(m_queued);
 			}
-			std::stable_sort(m_dispatching.begin(), m_dispatching.end(), [](const QueuedEvent& a, const QueuedEvent& b) { return a.key < b.key; });
+			detail::stableSort(m_dispatching, m_sortScratch, [](const QueuedEvent& a, const QueuedEvent& b) { return a.key < b.key; });
 			for (auto& queued : m_dispatching)
 				queued.action.call();
 			m_dispatching.clear();
@@ -320,6 +321,7 @@ namespace VECS
 		};
 		std::vector<QueuedEvent> m_queued;
 		std::vector<QueuedEvent> m_dispatching;
+		std::vector<QueuedEvent> m_sortScratch;
 		mutable SpinLock m_queueLock;
 		ListenerId m_nextId = 1;
 		std::shared_ptr<EventManager*> m_token = std::make_shared<EventManager*>(this); /*lets Subscriptions detect destruction*/

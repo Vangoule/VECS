@@ -22,6 +22,8 @@ void vecsTestAssert(const char* message, const char*, int) { throw AssertionFail
 #include <functional>
 #include <span>
 #include <thread>
+#include "vecs/utils/stable_sort.hpp"
+
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -32,34 +34,59 @@ void vecsTestAssert(const char* message, const char*, int) { throw AssertionFail
 
 using namespace VECS;
 
-/* Count every heap allocation in this binary so tests can prove a code path never allocates. */
+/* Count every heap allocation in this binary so tests can prove a code path never allocates.
+   Sanitizers bring their own operator new/delete, so under them nothing is replaced and the
+   allocation checks are skipped (VECS_COUNTS_ALLOCATIONS is 0). */
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+	#define VECS_COUNTS_ALLOCATIONS 0
+#elif defined(__has_feature)
+	#if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer) || __has_feature(memory_sanitizer)
+		#define VECS_COUNTS_ALLOCATIONS 0
+	#endif
+#endif
+#ifndef VECS_COUNTS_ALLOCATIONS
+	#define VECS_COUNTS_ALLOCATIONS 1
+#endif
+
 static std::atomic<size_t> g_allocations{ 0 };
-void* operator new(std::size_t size)
+
+#if VECS_COUNTS_ALLOCATIONS
+#if defined(__GNUC__) && !defined(__clang__)
+	#pragma GCC diagnostic push
+	#pragma GCC diagnostic ignored "-Wmismatched-new-delete"
+#endif
+/* Every form is replaced, nothrow ones included, so each block is freed by the matching function. */
+static void* countedAlloc(std::size_t size) noexcept
 {
 	++g_allocations;
-	if (void* p = std::malloc(size ? size : 1))
+	return std::malloc(size ? size : 1);
+}
+void* operator new(std::size_t size)
+{
+	if (void* p = countedAlloc(size))
 		return p;
 	throw std::bad_alloc();
 }
 void* operator new[](std::size_t size) { return ::operator new(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return countedAlloc(size); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return countedAlloc(size); }
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete[](void* p) noexcept { std::free(p); }
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 /* Aligned forms (component arrays are 64-byte aligned) must be counted too. */
-static void* alignedAlloc(std::size_t size, std::align_val_t alignment)
+static void* alignedAlloc(std::size_t size, std::align_val_t alignment) noexcept
 {
 	++g_allocations;
 	const std::size_t a = static_cast<std::size_t>(alignment);
 #ifdef _MSC_VER
-	if (void* p = _aligned_malloc(size ? size : 1, a))
-		return p;
+	return _aligned_malloc(size ? size : 1, a);
 #else
-	if (void* p = std::aligned_alloc(a, ((size ? size : 1) + a - 1) / a * a))
-		return p;
+	return std::aligned_alloc(a, ((size ? size : 1) + a - 1) / a * a);
 #endif
-	throw std::bad_alloc();
 }
 static void alignedFree(void* p) noexcept
 {
@@ -69,12 +96,25 @@ static void alignedFree(void* p) noexcept
 	std::free(p);
 #endif
 }
-void* operator new(std::size_t size, std::align_val_t a) { return alignedAlloc(size, a); }
-void* operator new[](std::size_t size, std::align_val_t a) { return alignedAlloc(size, a); }
+void* operator new(std::size_t size, std::align_val_t a)
+{
+	if (void* p = alignedAlloc(size, a))
+		return p;
+	throw std::bad_alloc();
+}
+void* operator new[](std::size_t size, std::align_val_t a) { return ::operator new(size, a); }
+void* operator new(std::size_t size, std::align_val_t a, const std::nothrow_t&) noexcept { return alignedAlloc(size, a); }
+void* operator new[](std::size_t size, std::align_val_t a, const std::nothrow_t&) noexcept { return alignedAlloc(size, a); }
 void operator delete(void* p, std::align_val_t) noexcept { alignedFree(p); }
 void operator delete[](void* p, std::align_val_t) noexcept { alignedFree(p); }
 void operator delete(void* p, std::size_t, std::align_val_t) noexcept { alignedFree(p); }
 void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { alignedFree(p); }
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { alignedFree(p); }
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { alignedFree(p); }
+#if defined(__GNUC__) && !defined(__clang__)
+	#pragma GCC diagnostic pop
+#endif
+#endif
 
 static int g_failures = 0;
 static int g_checks = 0;
@@ -84,6 +124,13 @@ static int g_checks = 0;
 		++g_checks;                                                                 \
 		if (!(__VA_ARGS__)) { ++g_failures; std::printf("    FAILED %s:%d  %s\n", __FILE__, __LINE__, #__VA_ARGS__); } \
 	} while (0)
+
+/* Allocation checks, skipped where allocations are not counted (sanitizer builds). */
+#if VECS_COUNTS_ALLOCATIONS
+	#define CHECK_ALLOCATIONS(...) CHECK(__VA_ARGS__)
+#else
+	#define CHECK_ALLOCATIONS(...) ((void)0)
+#endif
 
 #define CHECK_ASSERTS(...)                                                          	do {                                                                            		bool asserted_ = false;                                                     		try { __VA_ARGS__; } catch (const AssertionFailure&) { asserted_ = true; }  		CHECK(asserted_);                                                           	} while (0)
 
@@ -743,9 +790,36 @@ TEST(reserved_growable_universe_frames_do_not_allocate)
 
 	const size_t before = g_allocations.load();
 	simulateFrames(ecs, *u, 20);
-	CHECK(g_allocations.load() - before == 0);
+	CHECK_ALLOCATIONS(g_allocations.load() - before == 0);
 	CHECK(events == 20 * 64);
 	CHECK(u->getOverflowCount() == 0);
+}
+
+TEST(stable_sort_keeps_equal_keys_in_order_without_allocating)
+{
+	struct Item
+	{
+		int key;
+		int order;
+	};
+	std::vector<Item> items, scratch;
+	items.reserve(1000);
+	scratch.reserve(1000);
+	uint32_t state = 12345;
+	for (int i = 0; i < 1000; ++i)
+	{
+		state = state * 1664525u + 1013904223u;
+		items.push_back({ static_cast<int>(state >> 24) % 17, i });
+	}
+	const size_t before = g_allocations.load();
+	detail::stableSort(items, scratch, [](const Item& a, const Item& b) { return a.key < b.key; });
+	CHECK_ALLOCATIONS(g_allocations.load() - before == 0);
+	bool ordered = true;
+	for (size_t i = 1; i < items.size(); ++i)
+		if (items[i - 1].key > items[i].key || (items[i - 1].key == items[i].key && items[i - 1].order > items[i].order))
+			ordered = false;
+	CHECK(ordered);
+	CHECK(items.size() == 1000);
 }
 
 TEST(fixed_universe_frames_do_not_allocate)
@@ -757,7 +831,7 @@ TEST(fixed_universe_frames_do_not_allocate)
 
 	const size_t before = g_allocations.load();
 	simulateFrames(ecs, *u, 20);
-	CHECK(g_allocations.load() - before == 0);
+	CHECK_ALLOCATIONS(g_allocations.load() - before == 0);
 	CHECK(u->getOverflowCount() == 0);
 	CHECK(u->getNumEntities() > 0);
 }
@@ -769,7 +843,7 @@ TEST(unreserved_universe_allocates_while_growing)
 	Universe* u = ecs.createUniverse();
 	const size_t before = g_allocations.load();
 	simulateFrames(ecs, *u, 2);
-	CHECK(g_allocations.load() - before > 0);
+	CHECK_ALLOCATIONS(g_allocations.load() - before > 0);
 }
 
 TEST(fixed_capacity_overflow_fails_cleanly)
@@ -835,7 +909,7 @@ TEST(fixed_capacity_defers_large_components_without_allocating)
 	const size_t before = g_allocations;
 	CHECK(u.attachComponent(e, Big{}));
 	u.tick();
-	CHECK(g_allocations == before);
+	CHECK_ALLOCATIONS(g_allocations == before);
 	CHECK(u.hasComponent<Big>(e));
 	CHECK(u.getOverflowCount() == 0);
 
@@ -859,7 +933,7 @@ TEST(reserve_extends_pages_of_existing_storages)
 
 	const size_t before = g_allocations.load();
 	CHECK(u.emplaceComponent<Position>(ents[2500])); // index 2500 is in a page allocated by reserve()
-	CHECK(g_allocations.load() - before == 0);
+	CHECK_ALLOCATIONS(g_allocations.load() - before == 0);
 }
 
 TEST(reset_universe_keeps_config_and_reservations)
@@ -1300,7 +1374,7 @@ TEST(snapshot_respects_fixed_capacity)
 	const size_t before = g_allocations;
 	CHECK(!small.loadSnapshot(snap));
 	CHECK(small.getNumEntities() == 1);
-	CHECK(g_allocations == before);
+	CHECK_ALLOCATIONS(g_allocations == before);
 
 	// non-trivially-copyable components cannot be snapshotted
 	Universe withStrings(events);
@@ -1735,7 +1809,7 @@ TEST(runtime_types_fixed_capacity_and_reset)
 	for (int i = 0; i < 16; ++i)
 		u->attachComponentRaw(ents[i], hp);
 	u->tick();
-	CHECK(g_allocations.load() - before == 0); // within the reservation nothing allocates
+	CHECK_ALLOCATIONS(g_allocations.load() - before == 0); // within the reservation nothing allocates
 	CHECK(u->getComponentManager()->findStorage(hp)->size() == 32);
 	CHECK(u->attachComponentRawNow(e, hp) == nullptr); // 33rd: over the limit
 	CHECK(u->getOverflowCount() == 2);

@@ -1,5 +1,6 @@
 // Storage for run-time component types: the same sparse set as ComponentStorage<T>, with components kept as
 // raw bytes (memcpy only) in a 64-byte aligned array. Lives in the library so its vtable exists once.
+#include "vecs/utils/stable_sort.hpp"
 #include "vecs/component/component_manager.hpp"
 #include "vecs/entity/entity_manager.hpp"
 
@@ -202,6 +203,7 @@ namespace VECS
 			{
 				std::lock_guard lock(m_pendingLock);
 				m_pending.reserve(count);
+				m_sortScratch.reserve(count);
 				m_pendingBytes.reserve(count * m_stride);
 			}
 
@@ -219,7 +221,7 @@ namespace VECS
 			void beginApply() override
 			{
 				std::lock_guard lock(m_pendingLock);
-				std::stable_sort(m_pending.begin(), m_pending.end(), [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
+				detail::stableSort(m_pending, m_sortScratch, [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
 				m_applyCount = m_pending.size();
 			}
 
@@ -370,6 +372,7 @@ namespace VECS
 			size_t m_allocAlignment;
 
 			std::vector<PendingOp> m_pending;
+			std::vector<PendingOp> m_sortScratch;
 			std::vector<std::byte> m_pendingBytes;
 			std::vector<std::byte> m_scratch; /*one component, used while applying requests*/
 			size_t m_applyCount = 0;

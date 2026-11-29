@@ -587,6 +587,7 @@ namespace VECS
 		ComponentManager m_componentManager;
 		ActionQueue m_actionQueue;
 		std::vector<std::pair<RequestKey, Entity>> m_destroyQueue;
+		std::vector<std::pair<RequestKey, Entity>> m_destroySortScratch;
 		mutable SpinLock m_destroyLock;
 		ResourceStore m_resources;
 		std::vector<ComponentReservation> m_componentReservations;

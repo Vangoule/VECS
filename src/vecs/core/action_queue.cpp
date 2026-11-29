@@ -1,3 +1,4 @@
+#include "vecs/utils/stable_sort.hpp"
 #include "vecs/core/action_queue.hpp"
 
 #include <algorithm>
@@ -14,7 +15,7 @@ namespace VECS
 			std::lock_guard lock(m_lock);
 			count = m_pending.size();
 			/*Key order, so actions deferred from worker threads run in the same order every time.*/
-			std::stable_sort(m_pending.begin(), m_pending.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
+			detail::stableSort(m_pending, m_sortScratch, [](const Entry& a, const Entry& b) { return a.key < b.key; });
 		}
 		size_t processed = 0;
 

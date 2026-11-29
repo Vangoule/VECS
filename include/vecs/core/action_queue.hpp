@@ -47,7 +47,11 @@ namespace VECS
 			m_pending.clear();
 		}
 
-		void reserve(size_t count) { m_pending.reserve(count); }
+		void reserve(size_t count)
+		{
+			m_pending.reserve(count);
+			m_sortScratch.reserve(count);
+		}
 		size_t capacity() const { return m_pending.capacity(); }
 		size_t memoryUsage() const { return m_pending.capacity() * sizeof(Entry); }
 
@@ -62,6 +66,7 @@ namespace VECS
 			Action action;
 		};
 		std::vector<Entry> m_pending;
+		std::vector<Entry> m_sortScratch;
 		mutable SpinLock m_lock;
 	};
 	VECS_DLL_WARNINGS_POP
