@@ -129,7 +129,7 @@ static int g_checks = 0;
 #if VECS_COUNTS_ALLOCATIONS
 	#define CHECK_ALLOCATIONS(...) CHECK(__VA_ARGS__)
 #else
-	#define CHECK_ALLOCATIONS(...) ((void)0)
+	#define CHECK_ALLOCATIONS(...) ((void)sizeof(__VA_ARGS__)) /* names the variables, evaluates nothing */
 #endif
 
 #define CHECK_ASSERTS(...)                                                          	do {                                                                            		bool asserted_ = false;                                                     		try { __VA_ARGS__; } catch (const AssertionFailure&) { asserted_ = true; }  		CHECK(asserted_);                                                           	} while (0)
