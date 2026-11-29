@@ -1783,6 +1783,154 @@ TEST(system_access_by_type_id)
 	sm->removeSystem(&reader);
 }
 
+/* ---------------- Deterministic requests and state hashing ---------------- */
+
+namespace DeterminismTest
+{
+	struct Health : Component { uint32_t value = 0; Health() = default; explicit Health(uint32_t v) : value(v) {} };
+	struct Marked : Component {};
+
+	/*Destroys every third entity and logs (through defer) the order entities are seen in.*/
+	struct Reaper : System
+	{
+		std::vector<uint32_t>* log = nullptr;
+		void declareAccess(SystemAccess& access) override { access.writes<Position>(); }
+		void tick(float) override
+		{
+			Universe& u = *m_universe;
+			u.parallelEachEntity<Position>([&](Entity e, Position& p) {
+				p.x += 1.0f;
+				if (e.index % 3 == 0)
+					u.destroyEntity(e);
+				if (e.index % 7 == 0)
+					u.defer([this, index = e.index] { log->push_back(index); });
+			}, 64);
+		}
+	};
+
+	/*Attaches components whose existence depends on request order: attach, then detach in the same tick.*/
+	struct Marker : System
+	{
+		void declareAccess(SystemAccess& access) override { access.writes<Health>().writes<Marked>().reads<Position>(); }
+		void tick(float) override
+		{
+			Universe& u = *m_universe;
+			u.parallelEachEntity<Health>([&](Entity e, Health& h) {
+				h.value = h.value * 31u + e.index;
+				if (e.index % 5 == 0)
+				{
+					u.attachComponent<Marked>(e, Marked{});
+					u.detachComponent<Marked>(e);
+				}
+				else if (e.index % 5 == 1)
+					u.attachComponent<Marked>(e, Marked{});
+			}, 64);
+		}
+	};
+
+	struct Result
+	{
+		uint64_t hash = 0;
+		std::vector<uint32_t> log;
+		std::vector<uint32_t> recreated;
+	};
+
+	Result run(uint32_t workers)
+	{
+		Result result;
+		ECSConfig config;
+		config.workerThreads = workers;
+		ECS ecs(config);
+		Universe& u = *ecs.createUniverse();
+		u.setResource<Time>(Time{ 0.0f, 7 });
+		for (uint32_t i = 0; i < 4000; ++i)
+		{
+			Entity e = u.createEntity();
+			u.emplaceComponent<Position>(e, 0.0f, 0.0f, 0.0f);
+			u.emplaceComponent<Health>(e, i);
+		}
+		Reaper reaper;
+		reaper.log = &result.log;
+		Marker marker;
+		ecs.getSystemManager()->registerSystem(&reaper);
+		ecs.getSystemManager()->registerSystem(&marker);
+		for (int frame = 0; frame < 3; ++frame)
+		{
+			ecs.tick(1.0f / 60.0f);
+			u.tick();
+			/*New entities reuse freed indices, so their indices show the order destruction happened in.*/
+			for (int i = 0; i < 10; ++i)
+				result.recreated.push_back(u.createEntity().index);
+		}
+		u.tick();
+		result.hash = u.hashState();
+		ecs.getSystemManager()->clear();
+		return result;
+	}
+}
+
+TEST(deferred_requests_are_thread_count_independent)
+{
+	using namespace DeterminismTest;
+	const Result single = run(0);
+	CHECK(!single.log.empty());
+	for (uint32_t workers : { 1u, 3u, 7u })
+	{
+		const Result threaded = run(workers);
+		CHECK(threaded.hash == single.hash);
+		CHECK(threaded.log == single.log);
+		CHECK(threaded.recreated == single.recreated);
+	}
+	/*Chunks apply in index order, so the defer log is ascending within each frame.*/
+	CHECK(std::is_sorted(single.log.begin(), single.log.begin() + static_cast<std::ptrdiff_t>(single.log.size() / 3)));
+}
+
+TEST(hash_state_tracks_contents)
+{
+	using namespace DeterminismTest;
+	EventManager events;
+	Universe u(events);
+	u.registerComponents<Position, Health>();
+	u.setResource<Time>(Time{ 2.0f, 3 });
+	std::vector<Entity> ents;
+	for (uint32_t i = 0; i < 300; ++i)
+	{
+		Entity e = u.createEntity();
+		ents.push_back(e);
+		u.emplaceComponent<Position>(e, float(i), 1.0f, 2.0f);
+		if (i % 2) u.emplaceComponent<Health>(e, i);
+	}
+	for (uint32_t i = 0; i < 300; i += 11) u.destroyEntityNow(ents[i]);
+	const uint64_t hash = u.hashState();
+	CHECK(u.hashState() == hash);
+
+	Snapshot snap;
+	CHECK(u.saveSnapshot(snap));
+	EventManager otherEvents;
+	Universe other(otherEvents);
+	other.registerComponents<Position, Health>();
+	other.setResource<Time>(Time{});
+	CHECK(other.loadSnapshot(snap));
+	CHECK(other.hashState() == hash);
+
+	/*Same contents built in another order hash the same.*/
+	u.getComponent<Position>(ents[1])->x += 1.0f;
+	CHECK(u.hashState() != hash);
+	u.getComponent<Position>(ents[1])->x -= 1.0f;
+	CHECK(u.hashState() == hash);
+	u.detachComponentNow<Health>(ents[3]);
+	u.attachComponentNow<Health>(ents[3], Health{ 3 });
+	CHECK(u.hashState() == hash);
+
+	u.getResource<Time>()->frame = 4;
+	CHECK(u.hashState() != hash);
+	u.getResource<Time>()->frame = 3;
+	u.destroyEntityNow(ents[2]);
+	CHECK(u.hashState() != hash);
+	CHECK(u.loadSnapshot(snap));
+	CHECK(u.hashState() == hash);
+}
+
 int main()
 {
 	std::setvbuf(stdout, nullptr, _IONBF, 0);

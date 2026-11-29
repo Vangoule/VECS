@@ -74,7 +74,8 @@ Components stay array-of-structs, so `T&` access keeps working everywhere. Chunk
 
 ### Threading
 - `parallelEachComponent`, `parallelEachEntity` and `parallelEachChunk` split the work across the ECS thread pool (`ECSConfig::workerThreads`). The callback runs concurrently, so it should only touch the components it is given, plus atomics or deferred requests.
-- **Deferred API is thread-safe.** `attachComponent`, `detachComponent`, `destroyEntity`, `defer` and `EventManager::queueEvent` can be called from worker threads. Inside parallel sections each thread writes to its own request shard, so there is no contention. Each thread's requests keep their order.
+- **Deferred API is thread-safe.** `attachComponent`, `detachComponent`, `destroyEntity`, `defer` and `EventManager::queueEvent` can be called from worker threads. Inside parallel sections each thread writes to its own request shard, so there is no contention.
+- **Deterministic request order.** `tick()` applies requests in program order, as if every `parallelFor` chunk and every system in a parallel batch had run one after another: system by schedule position, then chunk by index, then call order. So the result never depends on the thread count or on which worker ran what. Requests made outside systems come after them, in each thread's call order (deterministic when made from one thread, normally the main one). Nested parallel work inside a chunk runs inline.
 - **Immediate (structural) changes are single-threaded.** In debug builds, `createEntity`, `emplaceComponent`, `...Now`, `group`, `reserve` and `tick` assert if called inside a parallel section.
 - **Systems** run in priority order within their phase. Consecutive systems whose `declareAccess` declarations don't conflict run at the same time:
   - Two systems conflict if one writes a type the other reads or writes.
@@ -98,10 +99,12 @@ universe->getResource<const GameTime>()->elapsed;
 VECS::Snapshot snap;
 universe->saveSnapshot(snap);                      // memcpy image of entities, components, trivially copyable resources
 universe->loadSnapshot(snap);                      // rollback; validated first, all-or-nothing, emits no events
+uint64_t h = universe->hashState();                // 64-bit hash of entities, components and trivially copyable resources
 
 std::puts(universe->debugReport().c_str());        // per-type counts, capacities, memory, queues, overflows
 ```
 - Snapshots need trivially copyable components and no pending requests.
+- `hashState()` doesn't depend on storage layout or history: equal contents hash equally, and a snapshot round trip keeps the hash. It hashes bytes as stored, so keep simulation types free of padding (tag types count by membership).
 - They are only valid for the same build. To load into a fresh universe, `registerComponents<...>()` and create the same groups and resources first.
 - Bulk operations: `createEntities(span)`, `attachComponents<T>(span, value)` and `attachComponentsWith<T>(span, make)`.
 

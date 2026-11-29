@@ -64,6 +64,16 @@ namespace VECS
 			});
 		}
 
+		/* Calls f(typeKey, data, size) for every trivially copyable resource (the ones snapshots hold). */
+		template<typename Function>
+		void forEachTrivial(Function&& f) const
+		{
+			m_resources.forEach([&](uint64_t key, const std::unique_ptr<Base>& r) {
+				if (r && r->triviallyCopyable())
+					f(key, static_cast<const Base&>(*r).data(), r->size());
+			});
+		}
+
 		/* Checks a resource block without modifying anything (apply == false), or applies it. */
 		bool read(ByteReader& reader, bool apply)
 		{

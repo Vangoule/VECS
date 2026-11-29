@@ -2,6 +2,7 @@
 #include "../core/config.hpp"
 #include "../core/event_manager.hpp"
 #include "../core/events.hpp"
+#include "../core/request_order.hpp"
 #include "../core/snapshot.hpp"
 #include "../core/sync.hpp"
 #include "../core/type_id.hpp"
@@ -168,6 +169,8 @@ namespace VECS
 
 		/* ---- type-erased access (run-time types, raw queries, editors, serializers) ---- */
 		virtual uint32_t componentSize() const = 0;
+		/*True for a type with no data (a tag): its byte is meaningless, only membership counts.*/
+		virtual bool emptyType() const { return false; }
 		virtual uint32_t componentAlignment() const = 0;
 		/*The run-time type description, or nullptr for a C++ component type.*/
 		virtual const RuntimeComponentType* runtimeType() const { return nullptr; }
@@ -555,7 +558,7 @@ namespace VECS
 			std::lock_guard lock(m_pendingLock);
 			if (fixed && m_pending.size() >= m_pending.capacity())
 				return false;
-			m_pending.push_back(PendingOp{ ent, std::optional<ComponentType>(std::move(value)) });
+			m_pending.push_back(PendingOp{ ent, std::optional<ComponentType>(std::move(value)), detail::nextRequestKey() });
 			return true;
 		}
 
@@ -565,7 +568,7 @@ namespace VECS
 			std::lock_guard lock(m_pendingLock);
 			if (fixed && m_pending.size() >= m_pending.capacity())
 				return false;
-			m_pending.push_back(PendingOp{ ent, std::nullopt });
+			m_pending.push_back(PendingOp{ ent, std::nullopt, detail::nextRequestKey() });
 			return true;
 		}
 
@@ -574,14 +577,14 @@ namespace VECS
 		{
 			Shard& shard = m_shards[detail::threadShard()];
 			std::lock_guard lock(shard.lock);
-			shard.ops.push_back(PendingOp{ ent, std::optional<ComponentType>(std::move(value)) });
+			shard.ops.push_back(PendingOp{ ent, std::optional<ComponentType>(std::move(value)), detail::nextRequestKey() });
 		}
 
 		void queueDetachSharded(Entity ent)
 		{
 			Shard& shard = m_shards[detail::threadShard()];
 			std::lock_guard lock(shard.lock);
-			shard.ops.push_back(PendingOp{ ent, std::nullopt });
+			shard.ops.push_back(PendingOp{ ent, std::nullopt, detail::nextRequestKey() });
 		}
 
 		void flushShards() override
@@ -624,7 +627,12 @@ namespace VECS
 			m_applyCount = 0;
 		}
 
-		void beginApply() override { m_applyCount = m_pending.size(); }
+		void beginApply() override
+		{
+			/*Shards are already merged; put requests in key order so the thread that queued them doesn't matter.*/
+			std::stable_sort(m_pending.begin(), m_pending.end(), [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
+			m_applyCount = m_pending.size();
+		}
 
 		/*Defined in component_manager.hpp (needs the complete ComponentManager).*/
 		void applyPending(ComponentManager& manager, const EntityManager& entities, const StoragePolicy& policy) override;
@@ -632,6 +640,7 @@ namespace VECS
 		/* ---- snapshots ---- */
 
 		bool triviallyCopyable() const override { return std::is_trivially_copyable_v<ComponentType>; }
+		bool emptyType() const override { return std::is_empty_v<ComponentType>; }
 
 		void writeSnapshot(ByteWriter& writer) const override
 		{
@@ -707,6 +716,7 @@ namespace VECS
 		{
 			Entity entity;
 			std::optional<ComponentType> value; /*empty = detach*/
+			RequestKey key;
 		};
 
 		std::vector<ComponentType, Allocator> m_components;

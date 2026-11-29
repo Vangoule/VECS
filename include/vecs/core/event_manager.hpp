@@ -1,5 +1,6 @@
 #pragma once
 #include "action.hpp"
+#include "request_order.hpp"
 #include "config.hpp"
 #include "event.hpp"
 #include "sync.hpp"
@@ -155,12 +156,14 @@ namespace VECS
 		void queueEvent(EventType event)
 		{
 			Action action([this, e = std::move(event)] { emitEvent(e); });
+			const RequestKey key = detail::nextRequestKey();
 			std::lock_guard lock(m_queueLock);
-			m_queued.push_back(std::move(action));
+			m_queued.push_back(QueuedEvent{ key, std::move(action) });
 		}
 
-		/*Delivers queued events in the order they were queued. Events queued while dispatching are delivered
-		  on the next call. Main thread only.*/
+		/*Delivers queued events in request-key order (see RequestKey), so events queued from worker threads
+		  arrive in the same order every time. Events queued while dispatching are delivered on the next
+		  call. Main thread only.*/
 		void dispatchQueued()
 		{
 			{
@@ -169,8 +172,9 @@ namespace VECS
 					return;
 				m_dispatching.swap(m_queued);
 			}
-			for (auto& action : m_dispatching)
-				action.call();
+			std::stable_sort(m_dispatching.begin(), m_dispatching.end(), [](const QueuedEvent& a, const QueuedEvent& b) { return a.key < b.key; });
+			for (auto& queued : m_dispatching)
+				queued.action.call();
 			m_dispatching.clear();
 		}
 
@@ -309,8 +313,13 @@ namespace VECS
 		}
 
 		detail::TypeMap<std::unique_ptr<ChannelBase>> m_channels; /*keyed by event type hash*/
-		std::vector<Action> m_queued;
-		std::vector<Action> m_dispatching;
+		struct QueuedEvent
+		{
+			RequestKey key;
+			Action action;
+		};
+		std::vector<QueuedEvent> m_queued;
+		std::vector<QueuedEvent> m_dispatching;
 		mutable SpinLock m_queueLock;
 		ListenerId m_nextId = 1;
 		std::shared_ptr<EventManager*> m_token = std::make_shared<EventManager*>(this); /*lets Subscriptions detect destruction*/

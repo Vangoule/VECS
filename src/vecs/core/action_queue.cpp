@@ -1,5 +1,7 @@
 #include "vecs/core/action_queue.hpp"
 
+#include <algorithm>
+
 namespace VECS
 {
 	void ActionQueue::processActions()
@@ -11,6 +13,8 @@ namespace VECS
 		{
 			std::lock_guard lock(m_lock);
 			count = m_pending.size();
+			/*Key order, so actions deferred from worker threads run in the same order every time.*/
+			std::stable_sort(m_pending.begin(), m_pending.end(), [](const Entry& a, const Entry& b) { return a.key < b.key; });
 		}
 		size_t processed = 0;
 
@@ -31,7 +35,7 @@ namespace VECS
 			Action action;
 			{
 				std::lock_guard lock(m_lock);
-				action = std::move(m_pending[processed]);
+				action = std::move(m_pending[processed].action);
 			}
 			++processed;
 			action.call();

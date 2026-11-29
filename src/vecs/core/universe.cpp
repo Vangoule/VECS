@@ -1,6 +1,8 @@
 #include "vecs/core/universe.hpp"
 
+#include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 
 namespace VECS
@@ -338,7 +340,7 @@ namespace VECS
 	size_t Universe::memoryUsage() const
 	{
 		return m_entityManager.memoryUsage() + m_componentManager.memoryUsage() + m_actionQueue.memoryUsage()
-			+ m_destroyQueue.capacity() * sizeof(Entity);
+			+ m_destroyQueue.capacity() * sizeof(std::pair<RequestKey, Entity>);
 	}
 
 	size_t Universe::pendingCount() const
@@ -375,6 +377,7 @@ namespace VECS
 		{
 			std::lock_guard lock(m_destroyLock);
 			count = m_destroyQueue.size();
+			std::stable_sort(m_destroyQueue.begin(), m_destroyQueue.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
 		}
 		if (count == 0)
 			return;
@@ -394,7 +397,7 @@ namespace VECS
 			Entity ent;
 			{
 				std::lock_guard lock(m_destroyLock);
-				ent = m_destroyQueue[processed];
+				ent = m_destroyQueue[processed].second;
 			}
 			++processed;
 			destroyEntityNow(ent);
@@ -467,7 +470,7 @@ namespace VECS
 			reportOverflow("VECS: deferred destroy queue is at its reserved capacity (GrowthPolicy::Fixed)");
 			return false;
 		}
-		m_destroyQueue.push_back(ent);
+		m_destroyQueue.emplace_back(detail::nextRequestKey(), ent);
 		return true;
 	}
 
@@ -565,5 +568,89 @@ namespace VECS
 		std::snprintf(line, sizeof(line), "  memory     %.1f KB total\n", kb(memoryUsage()));
 		out += line;
 		return out;
+	}
+
+	namespace
+	{
+		/*Word-at-a-time hashing; not cryptographic, only for comparing states.*/
+		class StateHasher
+		{
+		public:
+			void word(uint64_t value)
+			{
+				m_hash ^= value + 0x9e3779b97f4a7c15ull + (m_hash << 6) + (m_hash >> 2);
+				m_hash *= 0xff51afd7ed558ccdull;
+				m_hash ^= m_hash >> 32;
+			}
+
+			void bytes(const void* data, size_t size)
+			{
+				const auto* p = static_cast<const unsigned char*>(data);
+				word(size);
+				for (; size >= 8; size -= 8, p += 8)
+				{
+					uint64_t value;
+					std::memcpy(&value, p, 8);
+					word(value);
+				}
+				if (size > 0)
+				{
+					uint64_t value = 0;
+					std::memcpy(&value, p, size);
+					word(value);
+				}
+			}
+
+			uint64_t result() const { return m_hash; }
+
+		private:
+			uint64_t m_hash = 0xcbf29ce484222325ull;
+		};
+	}
+
+	uint64_t Universe::hashState() const
+	{
+		VECS_ASSERT(pendingCount() == 0, "Universe::hashState with pending deferred requests; call tick() first");
+		StateHasher hasher;
+
+		const auto generations = m_entityManager.generations();
+		hasher.word(generations.size());
+		hasher.bytes(generations.data(), generations.size_bytes());
+		const auto freeIndices = m_entityManager.freeIndices();
+		hasher.bytes(freeIndices.data(), freeIndices.size_bytes());
+
+		std::vector<SparseSet*> storages(m_componentManager.storages().begin(), m_componentManager.storages().end());
+		std::sort(storages.begin(), storages.end(), [](const SparseSet* a, const SparseSet* b) { return a->typeId() < b->typeId(); });
+		for (SparseSet* storage : storages)
+		{
+			hasher.word(storage->typeId());
+			hasher.word(storage->size());
+			const uint32_t size = storage->emptyType() ? 0 : storage->componentSize();
+			for (uint32_t index = 0; index < generations.size(); ++index)
+			{
+				const Entity ent{ index, generations[index] };
+				if (!storage->contains(ent))
+					continue;
+				hasher.word(index);
+				if (size > 0)
+					hasher.bytes(storage->getRaw(ent), size);
+			}
+		}
+
+		struct Resource
+		{
+			uint64_t key;
+			const void* data;
+			size_t size;
+		};
+		std::vector<Resource> resources;
+		m_resources.forEachTrivial([&](uint64_t key, const void* data, size_t size) { resources.push_back({ key, data, size }); });
+		std::sort(resources.begin(), resources.end(), [](const Resource& a, const Resource& b) { return a.key < b.key; });
+		for (const Resource& resource : resources)
+		{
+			hasher.word(resource.key);
+			hasher.bytes(resource.data, resource.size);
+		}
+		return hasher.result();
 	}
 }

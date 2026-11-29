@@ -152,6 +152,8 @@ namespace VECS
 		if (entry.removed)
 			return;
 		detail::AccessScope scope(&entry.access);
+		/*Requests are keyed by the system's place in the schedule, not by the thread running it.*/
+		detail::RequestScope requests(detail::systemContext(static_cast<uint32_t>(&entry - m_entries.data())));
 		entry.system->tick(dt);
 	}
 

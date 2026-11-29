@@ -179,7 +179,7 @@ namespace VECS
 					std::memcpy(dst, m_type.defaultValue.data(), m_stride);
 				else
 					std::memset(dst, 0, m_stride);
-				m_pending.push_back(PendingOp{ ent, offset, true });
+				m_pending.push_back(PendingOp{ ent, offset, true, detail::nextRequestKey() });
 				return true;
 			}
 
@@ -188,7 +188,7 @@ namespace VECS
 				std::lock_guard lock(m_pendingLock);
 				if (fixed && m_pending.size() >= m_pending.capacity())
 					return false;
-				m_pending.push_back(PendingOp{ ent, 0, false });
+				m_pending.push_back(PendingOp{ ent, 0, false, detail::nextRequestKey() });
 				return true;
 			}
 
@@ -219,6 +219,7 @@ namespace VECS
 			void beginApply() override
 			{
 				std::lock_guard lock(m_pendingLock);
+				std::stable_sort(m_pending.begin(), m_pending.end(), [](const PendingOp& a, const PendingOp& b) { return a.key < b.key; });
 				m_applyCount = m_pending.size();
 			}
 
@@ -338,6 +339,7 @@ namespace VECS
 				Entity entity;
 				size_t offset = 0; /*into m_pendingBytes, attaches only*/
 				bool attach = false;
+				RequestKey key;
 			};
 
 			std::byte* at(uint32_t slot) const { return m_data + static_cast<size_t>(slot) * m_stride; }

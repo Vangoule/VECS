@@ -4,6 +4,7 @@
 #include "entity.hpp"
 
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace VECS
@@ -93,6 +94,10 @@ namespace VECS
 
 		/*Number of distinct entity indices ever created.*/
 		uint32_t getIndexCount() const { return static_cast<uint32_t>(m_generations.size()); }
+
+		/*The generation of every index and the free-index stack (state hashing).*/
+		std::span<const uint32_t> generations() const { return m_generations; }
+		std::span<const uint32_t> freeIndices() const { return m_free; }
 
 		size_t capacity() const { return m_generations.capacity(); }
 

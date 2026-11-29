@@ -38,6 +38,7 @@ namespace VECS
 		{
 			const uint32_t begin = chunk * job.grain;
 			const uint32_t end = std::min(begin + job.grain, job.count);
+			detail::RequestScope scope(detail::chunkContext(job.fork, chunk));
 			try
 			{
 				job.invoke(job.context, begin, end);

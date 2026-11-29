@@ -522,6 +522,14 @@ namespace VECS
 		  GrowthPolicy::Fixed the snapshot must fit in the reservation. Loading is all-or-nothing: the
 		  snapshot is fully validated before anything is changed. */
 		bool saveSnapshot(Snapshot& snapshot) const;
+
+		/*A 64-bit hash of the whole state: the entity table (generations and free indices), every
+		  component storage in type-ID order with entities in index order, and every trivially copyable
+		  resource in type order. It doesn't depend on storage layout or insertion history, so two worlds
+		  with the same contents hash the same, and a snapshot round trip keeps the hash. Component and
+		  resource bytes are hashed as stored, padding included: keep simulation types free of padding,
+		  or zero it, for the hash to be meaningful. Empty (tag) types count by membership only. No pending requests may be queued.*/
+		uint64_t hashState() const;
 		bool loadSnapshot(const Snapshot& snapshot);
 
 		ComponentManager* getComponentManager() { return &m_componentManager; }
@@ -547,8 +555,13 @@ namespace VECS
 		{
 			if (m_threadPool)
 				m_threadPool->parallelFor(count, grain, std::forward<Function>(func));
-			else if (count > 0)
+			else if (count > 0 && detail::insideRequestChunk())
 				func(0u, count);
+			else if (count > 0)
+			{
+				grain = grain == 0 ? 1 : grain;
+				ThreadPool::runInline(count, grain, (count + grain - 1) / grain, detail::forkRequests(), func);
+			}
 		}
 
 		bool isFixed() const { return m_config.growth == GrowthPolicy::Fixed; }
@@ -573,7 +586,7 @@ namespace VECS
 		EntityManager m_entityManager;
 		ComponentManager m_componentManager;
 		ActionQueue m_actionQueue;
-		std::vector<Entity> m_destroyQueue;
+		std::vector<std::pair<RequestKey, Entity>> m_destroyQueue;
 		mutable SpinLock m_destroyLock;
 		ResourceStore m_resources;
 		std::vector<ComponentReservation> m_componentReservations;
