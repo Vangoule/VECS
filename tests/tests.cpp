@@ -1295,6 +1295,40 @@ TEST(resources)
 	CHECK(!u.removeResource<Settings>());
 }
 
+TEST(lookup_table_finds_components_without_calls)
+{
+	EventManager events;
+	Universe u(events);
+	std::vector<Entity> entities;
+	for (int i = 0; i < 3000; ++i)
+	{
+		entities.push_back(u.createEntity());
+		if (i % 3 == 0)
+			u.emplaceComponent<Position>(entities.back(), float(i), 0.0f, 0.0f);
+	}
+	SparseSet* storage = u.getComponentManager()->findStorage(typeHash<Position>);
+	const SparseSet::LookupTable table = storage->lookupTable();
+	CHECK(table.count == 1000 && table.stride == sizeof(Position));
+	const auto find = [&](Entity ent) -> const Position* {
+		const uint32_t page = ent.index >> SparseSet::PAGE_BITS;
+		if (page >= table.pageCount || !table.pages[page])
+			return nullptr;
+		const uint32_t slot = table.pages[page][ent.index & SparseSet::PAGE_MASK];
+		if (slot == SparseSet::NPOS || table.entities[slot] != ent)
+			return nullptr;
+		return reinterpret_cast<const Position*>(static_cast<const std::byte*>(table.components) + size_t(slot) * table.stride);
+	};
+	bool matches = true;
+	for (int i = 0; i < 3000; ++i)
+		matches &= find(entities[i]) == u.getComponent<Position>(entities[i]);
+	CHECK(matches);
+	// A stale entity (its index reused) is not found.
+	CHECK(u.destroyEntityNow(entities[3]));
+	const Entity reused = u.createEntity();
+	CHECK(reused.index == entities[3].index);
+	CHECK(find(entities[3]) == nullptr);
+}
+
 TEST(raw_resources_by_key)
 {
 	EventManager events;

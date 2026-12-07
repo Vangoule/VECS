@@ -66,11 +66,35 @@ namespace VECS
 	{
 	public:
 		static constexpr uint32_t NPOS = UINT32_MAX;
+		/*Entity indices per sparse page (lookupTable).*/
+		static constexpr uint32_t PAGE_BITS = 10;
+		static constexpr uint32_t PAGE_SIZE = 1u << PAGE_BITS;
+		static constexpr uint32_t PAGE_MASK = PAGE_SIZE - 1;
 
 		SparseSet(uint64_t typeId, std::string_view typeName) : m_typeId(typeId), m_typeName(typeName), m_nameCheck(detail::nameCheck(typeName)) {}
 		SparseSet(const SparseSet&) = delete;
 		SparseSet& operator=(const SparseSet&) = delete;
-		virtual ~SparseSet() = default;
+		virtual ~SparseSet()
+		{
+			for (uint32_t* page : m_pages)
+				delete[] page;
+		}
+
+		/*The lookup tables, for code that finds entities' components itself (a script runtime,
+		  without a call per entity): an entity's slot is pages[index >> PAGE_BITS][index & PAGE_MASK]
+		  when that page is not null and the slot is not NPOS, and it is the entity's only when
+		  entities[slot] equals it (the generation matches). Valid until the storage next attaches,
+		  detaches or reorders.*/
+		struct LookupTable
+		{
+			const uint32_t* const* pages = nullptr;
+			uint32_t pageCount = 0;
+			uint32_t count = 0;
+			const Entity* entities = nullptr;
+			void* components = nullptr;
+			uint32_t stride = 0;
+		};
+		LookupTable lookupTable() { return { m_pages.data(), static_cast<uint32_t>(m_pages.size()), size(), m_entities.data(), rawData(), componentSize() }; }
 
 		uint64_t typeId() const { return m_typeId; }
 		std::string_view typeName() const { return m_typeName; }
@@ -220,10 +244,6 @@ namespace VECS
 		/*Swaps two dense slots (component data, owning entity and sparse entries).*/
 		virtual void swapSlots(uint32_t a, uint32_t b) = 0;
 
-		static constexpr uint32_t PAGE_BITS = 10;
-		static constexpr uint32_t PAGE_SIZE = 1u << PAGE_BITS;
-		static constexpr uint32_t PAGE_MASK = PAGE_SIZE - 1;
-
 		uint32_t sparseAt(uint32_t index) const
 		{
 			const uint32_t page = index >> PAGE_BITS;
@@ -244,8 +264,8 @@ namespace VECS
 
 		void allocatePage(uint32_t page)
 		{
-			m_pages[page] = std::make_unique_for_overwrite<uint32_t[]>(PAGE_SIZE);
-			std::fill_n(m_pages[page].get(), PAGE_SIZE, NPOS);
+			m_pages[page] = new uint32_t[PAGE_SIZE];
+			std::fill_n(m_pages[page], PAGE_SIZE, NPOS);
 		}
 
 		void assertNotIterating() const
@@ -266,7 +286,9 @@ namespace VECS
 		inline void notifyRemoving(Entity ent);
 
 		std::vector<Entity> m_entities;
-		std::vector<std::unique_ptr<uint32_t[]>> m_pages;
+		/*Owned pages (freed by the destructor), as plain pointers so lookupTable() can hand the
+		  table out as it is; null where no entity index of that page has the type.*/
+		std::vector<uint32_t*> m_pages;
 		mutable std::atomic<uint32_t> m_iterationDepth{ 0 };
 		Group* m_group = nullptr;
 		uint64_t m_typeId;
