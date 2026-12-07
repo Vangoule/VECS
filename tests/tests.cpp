@@ -1796,6 +1796,54 @@ TEST(each_chunk_raw_queries)
 	CHECK_ASSERTS(u.eachChunkRaw({ onlyHp }, [&](const RawChunk&) { u.attachComponentRawNow(extra, hp); }));
 }
 
+TEST(raw_join_in_step_is_handed_over_contiguous)
+{
+	EventManager events;
+	Universe u(events);
+	// In step: every entity gets both, in the same order, so the slots run consecutively.
+	std::vector<Entity> entities;
+	for (int i = 0; i < 600; ++i)
+	{
+		entities.push_back(u.createEntity());
+		u.emplaceComponent<Position>(entities.back(), float(i), 0.0f, 0.0f);
+		u.emplaceComponent<Velocity>(entities.back(), float(i), 0.0f, 0.0f);
+	}
+	const uint64_t ids[] = { typeHash<Position>, typeHash<Velocity> };
+	const auto walk = [&](uint32_t& contiguousChunks, uint32_t& gatheredChunks) {
+		contiguousChunks = gatheredChunks = 0;
+		bool matched = true;
+		uint32_t seen = 0;
+		RawQueryIterator iterator(u, { .components = ids, .exclude = {}, .writeMask = 0 });
+		RawChunk chunk;
+		while (iterator.next(chunk))
+		{
+			(chunk.slots ? gatheredChunks : contiguousChunks) += 1;
+			CHECK(chunk.contiguous == (chunk.slots == nullptr));
+			for (uint32_t i = 0; i < chunk.count; ++i)
+			{
+				const auto* position = static_cast<const Position*>(chunk.component(0, i));
+				const auto* velocity = static_cast<const Velocity*>(chunk.component(1, i));
+				matched &= position == u.getComponent<Position>(chunk.entities[i]) && position->x == velocity->x;
+			}
+			seen += chunk.count;
+		}
+		CHECK(matched);
+		return seen;
+	};
+	uint32_t contiguous = 0, gathered = 0;
+	CHECK(walk(contiguous, gathered) == 600);
+	CHECK(contiguous == 3);
+	CHECK(gathered == 0);
+	// Out of step: velocities removed from every third entity and added back, so they come last.
+	for (int i = 0; i < 600; i += 3)
+	{
+		u.detachComponentNow<Velocity>(entities[i]);
+		u.emplaceComponent<Velocity>(entities[i], float(i), 0.0f, 0.0f);
+	}
+	CHECK(walk(contiguous, gathered) == 600);
+	CHECK(gathered > 0);
+}
+
 TEST(raw_query_iterator_pauses_and_resumes)
 {
 	EventManager events;

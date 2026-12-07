@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(VECS VERSION 0.7.0 DESCRIPTION "Vangoule's Entity Component System" LANGUAGES CXX)
+project(VECS VERSION 0.7.1 DESCRIPTION "Vangoule's Entity Component System" LANGUAGES CXX)
 
 option(VECS_BUILD_TESTS "Build the VECS tests" ${PROJECT_IS_TOP_LEVEL})
 option(VECS_BUILD_BENCHMARKS "Build the VECS benchmarks (Windows only)" OFF)

@@ -348,8 +348,28 @@ namespace VECS
 		if (filled == 0)
 			return false;
 		chunk.entities = m_gathered;
-		chunk.slots = m_slotColumns;
 		chunk.count = filled;
+		/*Storages filled in the same order (entities given their components together) yield runs of
+		  consecutive slots: such a batch is handed over as plain arrays, so the caller walks it like
+		  one type instead of reading every slot back.*/
+		bool runs = true;
+		for (uint32_t c = 0; c < n && runs; ++c)
+		{
+			const uint32_t* slots = m_slotColumns[c];
+			const uint32_t first = slots[0];
+			for (uint32_t k = 1; k < filled && runs; ++k)
+				runs = slots[k] == first + k;
+		}
+		if (runs)
+		{
+			for (uint32_t c = 0; c < n; ++c)
+				m_runColumns[c] = static_cast<std::byte*>(m_columns[c]) + static_cast<size_t>(m_slotColumns[c][0]) * m_strides[c];
+			chunk.columns = m_runColumns;
+			chunk.slots = nullptr;
+			chunk.contiguous = true;
+			return true;
+		}
+		chunk.slots = m_slotColumns;
 		return true;
 	}
 

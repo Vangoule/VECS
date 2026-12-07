@@ -644,6 +644,8 @@ namespace VECS
 		uint32_t m_strides[MAX_RAW_QUERY_COMPONENTS] = {};
 		void* m_columns[MAX_RAW_QUERY_COMPONENTS] = {};
 		uint32_t* m_slotColumns[MAX_RAW_QUERY_COMPONENTS] = {};
+		/*A gathered batch whose slots are consecutive in every column: where each column's run starts.*/
+		void* m_runColumns[MAX_RAW_QUERY_COMPONENTS] = {};
 		std::optional<SparseSet::IterationGuard> m_guards[MAX_RAW_QUERY_COMPONENTS];
 		Entity* m_gathered = nullptr;
 		Entity m_inlineEntities[INLINE_CHUNK];
