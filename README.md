@@ -95,6 +95,9 @@ Use `getFixedAlpha()` to interpolate rendering between fixed steps.
 ```cpp
 universe->setResource<GameTime>();                 // one instance per type: time, input, settings...
 universe->getResource<const GameTime>()->elapsed;
+// A type known only at run time (a script's): plain bytes under a key; snapshots and hashes hold it.
+void* fog = universe->setResourceRaw(runtimeTypeId("Script:Fog"), size, alignment, defaults, "Fog");
+universe->getResourceRaw(runtimeTypeId("Script:Fog"));   // also finds typed ones under typeHash<T>
 
 VECS::Snapshot snap;
 universe->saveSnapshot(snap);                      // memcpy image of entities, components, trivially copyable resources

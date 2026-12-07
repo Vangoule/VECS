@@ -407,6 +407,16 @@ namespace VECS
 		template<typename T>
 		bool removeResource() { return m_resources.remove<T>(); }
 
+		/*Resources by key, for types known only at run time (described by a script, read through
+		  reflection). getResourceRaw finds typed ones too, under their typeHash.*/
+		void* setResourceRaw(uint64_t key, size_t size, size_t alignment, const void* initial, std::string_view name)
+		{
+			return m_resources.setRaw(key, size, alignment, initial, name);
+		}
+		void* getResourceRaw(uint64_t key) { return m_resources.getRaw(key); }
+		const void* getResourceRaw(uint64_t key) const { return m_resources.getRaw(key); }
+		bool removeResourceRaw(uint64_t key) { return m_resources.removeRaw(key); }
+
 		/* ---------------- Memory ---------------- */
 
 		/*Preallocates entity tables (and the sparse pages of every reserved component type) for

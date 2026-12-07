@@ -1289,6 +1289,32 @@ TEST(resources)
 	CHECK(!u.removeResource<Settings>());
 }
 
+TEST(raw_resources_by_key)
+{
+	EventManager events;
+	Universe u(events);
+	struct alignas(32) Wide { double values[4]; };
+	const uint64_t key = runtimeTypeId("Script:Wide");
+	const Wide initial{ { 1.0, 2.0, 3.0, 4.0 } };
+	auto* wide = static_cast<Wide*>(u.setResourceRaw(key, sizeof(Wide), alignof(Wide), &initial, "Wide"));
+	CHECK(wide && reinterpret_cast<uintptr_t>(wide) % alignof(Wide) == 0 && wide->values[3] == 4.0);
+	CHECK(u.getResourceRaw(key) == wide);
+	CHECK(u.getResources()->sizeOf(key) == sizeof(Wide));
+	// Typed resources are found by key too.
+	u.setResource<Time>().frame = 3;
+	CHECK(static_cast<Time*>(u.getResourceRaw(typeHash<Time>))->frame == 3);
+	// Zeros without an initial value; snapshots hold raw resources.
+	const uint64_t zeroKey = runtimeTypeId("Script:Zero");
+	CHECK(*static_cast<uint32_t*>(u.setResourceRaw(zeroKey, sizeof(uint32_t), alignof(uint32_t), nullptr, "Zero")) == 0);
+	Snapshot snap;
+	CHECK(u.saveSnapshot(snap));
+	wide->values[0] = 9.0;
+	CHECK(u.loadSnapshot(snap));
+	CHECK(static_cast<Wide*>(u.getResourceRaw(key))->values[0] == 1.0);
+	CHECK(u.removeResourceRaw(key) && u.getResourceRaw(key) == nullptr && !u.removeResourceRaw(key));
+	CHECK(u.getResources()->sizeOf(key) == 0);
+}
+
 TEST(snapshot_roundtrip_and_rollback)
 {
 	EventManager events;

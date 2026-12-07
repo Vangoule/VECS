@@ -3,7 +3,11 @@
 #include "snapshot.hpp"
 #include "type_id.hpp"
 
+#include <cstddef>
+#include <cstring>
 #include <memory>
+#include <new>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -47,6 +51,42 @@ namespace VECS
 				return false;
 			slot->reset();
 			return true;
+		}
+
+		/* A resource's bytes by its key, of either kind (typed or raw); nullptr when there is none. */
+		void* getRaw(uint64_t key)
+		{
+			auto* slot = m_resources.find(key);
+			return (slot && *slot) ? (*slot)->data() : nullptr;
+		}
+
+		const void* getRaw(uint64_t key) const { return const_cast<ResourceStore*>(this)->getRaw(key); }
+
+		/* Creates or replaces a resource known only by its layout (a type described at run time):
+		   `size` bytes aligned to `alignment`, copied from `initial` (zeros when null). It is plain
+		   data, so snapshots hold it. Never read it with get<T>: use getRaw. */
+		void* setRaw(uint64_t key, size_t size, size_t alignment, const void* initial, std::string_view name)
+		{
+			auto holder = std::make_unique<RawHolder>(size, alignment, initial, name);
+			void* data = holder->data();
+			m_resources[key] = std::move(holder);
+			return data;
+		}
+
+		bool removeRaw(uint64_t key)
+		{
+			auto* slot = m_resources.find(key);
+			if (!slot || !*slot)
+				return false;
+			slot->reset();
+			return true;
+		}
+
+		/* The size of the resource under `key`, or 0 when there is none. */
+		size_t sizeOf(uint64_t key) const
+		{
+			const auto* slot = m_resources.find(key);
+			return (slot && *slot) ? (*slot)->size() : 0;
 		}
 
 		/* Snapshot support: writes every trivially copyable resource. */
@@ -129,6 +169,32 @@ namespace VECS
 			size_t size() const override { return sizeof(T); }
 			std::string_view name() const override { return typeName<T>(); }
 			T value;
+		};
+
+		struct RawHolder final : Base
+		{
+			RawHolder(size_t bytes, size_t alignment, const void* initial, std::string_view typeName)
+				: m_size(bytes), m_alignment(alignment < alignof(std::max_align_t) ? alignof(std::max_align_t) : alignment), m_name(typeName)
+			{
+				m_data = ::operator new(m_size ? m_size : 1, std::align_val_t(m_alignment));
+				if (initial)
+					std::memcpy(m_data, initial, m_size);
+				else
+					std::memset(m_data, 0, m_size);
+			}
+			~RawHolder() override { ::operator delete(m_data, std::align_val_t(m_alignment)); }
+			RawHolder(const RawHolder&) = delete;
+			RawHolder& operator=(const RawHolder&) = delete;
+			bool triviallyCopyable() const override { return true; }
+			void* data() override { return m_data; }
+			const void* data() const override { return m_data; }
+			size_t size() const override { return m_size; }
+			std::string_view name() const override { return m_name; }
+
+			void* m_data = nullptr;
+			size_t m_size = 0;
+			size_t m_alignment = 0;
+			std::string m_name;
 		};
 
 		detail::TypeMap<std::unique_ptr<Base>> m_resources;
