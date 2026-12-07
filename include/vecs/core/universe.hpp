@@ -17,6 +17,7 @@
 #include <memory>
 #include <concepts>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <tuple>
@@ -591,6 +592,54 @@ namespace VECS
 		mutable SpinLock m_destroyLock;
 		ResourceStore m_resources;
 		std::vector<ComponentReservation> m_componentReservations;
+	};
+	VECS_DLL_WARNINGS_POP
+
+	VECS_DLL_WARNINGS_PUSH
+	/*eachChunkRaw as a loop the caller drives: each next() fills `chunk` with the following batch, so
+	  iteration can be paused between batches and resumed (an enumerator in another language, a
+	  coroutine). The queried storages count as iterated for the iterator's whole life, so immediate
+	  attaches and detaches of those types assert until it is destroyed; use the deferred API. A
+	  chunk's pointers stay valid until the next call to next() or the iterator's destruction.
+	  Not copyable or movable: chunks point into it.*/
+	class VECS_API RawQueryIterator
+	{
+	public:
+		/*chunkSize as eachChunkRaw's.*/
+		RawQueryIterator(Universe& universe, const RawQuery& query, uint32_t chunkSize = 0);
+		~RawQueryIterator();
+		RawQueryIterator(const RawQueryIterator&) = delete;
+		RawQueryIterator& operator=(const RawQueryIterator&) = delete;
+
+		/*False when the query names no types or too many (eachChunkRaw's false).*/
+		bool isValid() const { return m_valid; }
+		/*The next batch, or false when there are no more.*/
+		bool next(RawChunk& chunk);
+
+	private:
+		static constexpr uint32_t INLINE_CHUNK = 256;
+		static constexpr uint32_t INLINE_COLUMNS = 8;
+
+		bool m_valid = false;
+		bool m_contiguous = false;
+		uint32_t m_columnCount = 0;
+		uint32_t m_excludedCount = 0;
+		uint32_t m_step = 0;
+		/*Contiguous: the next batch's first index. Gather: the next driver entity to look at.*/
+		uint32_t m_position = 0;
+		uint32_t m_count = 0;
+		const SparseSet* m_driver = nullptr;
+		SparseSet* m_sets[MAX_RAW_QUERY_COMPONENTS] = {};
+		const SparseSet* m_excluded[MAX_RAW_QUERY_COMPONENTS] = {};
+		uint32_t m_strides[MAX_RAW_QUERY_COMPONENTS] = {};
+		void* m_columns[MAX_RAW_QUERY_COMPONENTS] = {};
+		uint32_t* m_slotColumns[MAX_RAW_QUERY_COMPONENTS] = {};
+		std::optional<SparseSet::IterationGuard> m_guards[MAX_RAW_QUERY_COMPONENTS];
+		Entity* m_gathered = nullptr;
+		Entity m_inlineEntities[INLINE_CHUNK];
+		uint32_t m_inlineSlots[INLINE_COLUMNS * INLINE_CHUNK];
+		std::vector<Entity> m_heapEntities;
+		std::vector<uint32_t> m_heapSlots;
 	};
 	VECS_DLL_WARNINGS_POP
 

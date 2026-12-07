@@ -27,6 +27,7 @@ void vecsTestAssert(const char* message, const char*, int) { throw AssertionFail
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <new>
 #include <string>
@@ -191,7 +192,7 @@ TEST(storage_attach_detach_keeps_mapping_consistent)
 	Entity e[5];
 	for (uint32_t i = 0; i < 5; ++i)
 	{
-		e[i] = Entity{ i * 7 + 1, 0 }; // non-contiguous indices so index != slot
+		e[i] = Entity{ i * 7 + 1, 1 }; // non-contiguous indices so index != slot
 		CHECK(s.emplace(e[i], float(i), 0.f, 0.f) != nullptr);
 	}
 	CHECK(s.size() == 5);
@@ -219,28 +220,28 @@ struct PlainAggregate : Component { float x, y, z; };
 TEST(emplace_aggregate_without_constructor)
 {
 	ComponentStorage<PlainAggregate> s;
-	auto* a = s.emplace(Entity{ 0, 0 }, 1.0f, 2.0f, 3.0f);
+	auto* a = s.emplace(Entity{ 0, 1 }, 1.0f, 2.0f, 3.0f);
 	CHECK(a && a->x == 1 && a->y == 2 && a->z == 3);
-	auto* b = s.emplace(Entity{ 1, 0 }, 4.0f); // remaining members value-initialised
+	auto* b = s.emplace(Entity{ 1, 1 }, 4.0f); // remaining members value-initialised
 	CHECK(b && b->x == 4 && b->z == 0);
-	auto* c = s.emplace(Entity{ 2, 0 }); // value-initialised
+	auto* c = s.emplace(Entity{ 2, 1 }); // value-initialised
 	CHECK(c && c->x == 0);
 }
 
 TEST(storage_rejects_stale_generation)
 {
 	ComponentStorage<Position> s;
-	s.emplace(Entity{ 3, 0 });
-	CHECK(s.contains(Entity{ 3, 0 }));
-	CHECK(!s.contains(Entity{ 3, 1 }));
-	CHECK(s.get(Entity{ 3, 1 }) == nullptr);
+	s.emplace(Entity{ 3, 1 });
+	CHECK(s.contains(Entity{ 3, 1 }));
+	CHECK(!s.contains(Entity{ 3, 2 }));
+	CHECK(s.get(Entity{ 3, 2 }) == nullptr);
 }
 
 TEST(storage_components_are_contiguous)
 {
 	ComponentStorage<Position> s;
 	for (uint32_t i = 0; i < 1000; ++i)
-		s.emplace(Entity{ i * 3, 0 }, float(i), 0.f, 0.f);
+		s.emplace(Entity{ i * 3, 1 }, float(i), 0.f, 0.f);
 	auto comps = s.components();
 	for (uint32_t i = 1; i < comps.size(); ++i)
 		CHECK(&comps[i] == &comps[i - 1] + 1);
@@ -249,8 +250,8 @@ TEST(storage_components_are_contiguous)
 TEST(storage_large_sparse_indices_use_little_memory)
 {
 	ComponentStorage<Tag> s;
-	s.emplace(Entity{ 5'000'000, 0 });
-	CHECK(s.contains(Entity{ 5'000'000, 0 }));
+	s.emplace(Entity{ 5'000'000, 1 });
+	CHECK(s.contains(Entity{ 5'000'000, 1 }));
 	CHECK(s.memoryUsage() < 64 * 1024); // one 4 KB page + page table, not 5M slots
 }
 
@@ -1729,6 +1730,98 @@ TEST(each_chunk_raw_queries)
 	CHECK_ASSERTS(u.eachChunkRaw({ onlyHp }, [&](const RawChunk&) { u.attachComponentRawNow(extra, hp); }));
 }
 
+TEST(raw_query_iterator_pauses_and_resumes)
+{
+	EventManager events;
+	Universe u(events);
+	const uint64_t hp = u.registerRuntimeComponent(rtHealthDesc());
+	const uint64_t pos = typeHash<Position>;
+	u.registerComponents<Position>();
+	for (int i = 0; i < 1000; ++i)
+	{
+		Entity e = u.createEntity();
+		u.emplaceComponent<Position>(e, float(i), 0.0f, 0.0f);
+		if (i % 3 == 0)
+		{
+			const RtHealthLayout h{ i, 0.0f };
+			u.attachComponentRawNow(e, hp, &h);
+		}
+	}
+	const int expected = (1000 + 2) / 3;
+
+	// Two gathering iterators driven in turn: each keeps its own place and its own chunk buffers.
+	const uint64_t both[] = { pos, hp };
+	RawChunk a, b;
+	{
+		RawQueryIterator first(u, { both });
+		RawQueryIterator second(u, { both }, 100);
+		CHECK(first.isValid() && second.isValid());
+		int seenFirst = 0, seenSecond = 0, chunksFirst = 0, chunksSecond = 0;
+		bool consistent = true;
+		bool moreFirst = true, moreSecond = true;
+		while (moreFirst || moreSecond)
+		{
+			if (moreFirst && (moreFirst = first.next(a)))
+			{
+				++chunksFirst;
+				for (uint32_t i = 0; i < a.count; ++i)
+					consistent &= int(static_cast<const Position*>(a.component(0, i))->x) == static_cast<const RtHealthLayout*>(a.component(1, i))->hp;
+				seenFirst += a.count;
+			}
+			if (moreSecond && (moreSecond = second.next(b)))
+			{
+				++chunksSecond;
+				consistent &= b.count <= 100;
+				for (uint32_t i = 0; i < b.count; ++i)
+					consistent &= u.getComponent<Position>(b.entities[i]) == b.component(0, i);
+				seenSecond += b.count;
+			}
+		}
+		CHECK(consistent);
+		CHECK(seenFirst == expected && chunksFirst == (expected + 255) / 256);
+		CHECK(seenSecond == expected && chunksSecond == (expected + 99) / 100);
+		CHECK(!first.next(a));
+	}
+
+	// While an iterator lives, its storages count as iterated; afterwards they do not.
+	Entity extra = u.createEntity();
+	{
+		const uint64_t onlyHp[] = { hp };
+		RawQueryIterator open(u, { onlyHp });
+		CHECK(open.next(a) && a.contiguous && a.count == uint32_t(expected));
+		CHECK_ASSERTS(u.attachComponentRawNow(extra, hp));
+	}
+	CHECK(u.attachComponentRawNow(extra, hp) != nullptr);
+
+	// Invalid and empty queries.
+	RawQueryIterator empty(u, {});
+	CHECK(!empty.isValid() && !empty.next(a));
+	const uint64_t unknown[] = { pos, 4242 };
+	RawQueryIterator none(u, { unknown });
+	CHECK(none.isValid() && !none.next(a));
+}
+
+TEST(zeroed_entity_is_null)
+{
+	EventManager events;
+	Universe u(events);
+	Entity zero;
+	std::memset(&zero, 0, sizeof(zero));
+	CHECK(zero.isNull() && zero == NULL_ENTITY && Entity{}.isNull());
+	// The first entity takes index 0, and is still not the zeroed one.
+	Entity first = u.createEntity();
+	CHECK(first.index == 0 && !first.isNull() && first != zero);
+	CHECK(u.isValidEntity(first) && !u.isValidEntity(zero));
+	u.registerComponents<Position>();
+	u.emplaceComponent<Position>(first, 1.0f, 2.0f, 3.0f);
+	CHECK(u.getComponent<Position>(zero) == nullptr);
+	CHECK(!u.hasComponent<Position>(zero));
+	// A recycled index never comes back as generation 0.
+	CHECK(u.destroyEntityNow(first));
+	Entity again = u.createEntity();
+	CHECK(again.index == 0 && again.generation == 2 && !again.isNull());
+}
+
 TEST(runtime_types_in_snapshots)
 {
 	EventManager events;
@@ -2011,7 +2104,16 @@ int main()
 	for (auto& [name, fn] : Registrar::all())
 	{
 		int before = g_failures;
-		fn();
+		// An assertion outside CHECK_ASSERTS fails its test, not the whole run.
+		try
+		{
+			fn();
+		}
+		catch (const AssertionFailure& failure)
+		{
+			std::printf("    assertion escaped the test: %s\n", failure.what());
+			++g_failures;
+		}
 		std::printf("  [%s] %s\n", g_failures == before ? "PASS" : "FAIL", name);
 	}
 	std::printf("\n%d checks, %d failures\n", g_checks, g_failures);

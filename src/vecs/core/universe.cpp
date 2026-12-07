@@ -209,133 +209,147 @@ namespace VECS
 
 	bool Universe::eachChunkRaw(const RawQuery& query, RawChunkFunction func, void* context, uint32_t chunkSize)
 	{
-		const size_t columnCount = query.components.size();
-		if (columnCount == 0 || columnCount > MAX_RAW_QUERY_COMPONENTS || query.exclude.size() > MAX_RAW_QUERY_COMPONENTS || !func)
+		if (!func)
 			return false;
-		const uint32_t n = static_cast<uint32_t>(columnCount);
+		RawQueryIterator iterator(*this, query, chunkSize);
+		if (!iterator.isValid())
+			return false;
+		RawChunk chunk;
+		while (iterator.next(chunk))
+			func(context, chunk);
+		return true;
+	}
 
-		SparseSet* sets[MAX_RAW_QUERY_COMPONENTS];
-		uint32_t strides[MAX_RAW_QUERY_COMPONENTS];
-		void* columns[MAX_RAW_QUERY_COMPONENTS];
+	RawQueryIterator::RawQueryIterator(Universe& universe, const RawQuery& query, uint32_t chunkSize)
+	{
+		const size_t columnCount = query.components.size();
+		if (columnCount == 0 || columnCount > MAX_RAW_QUERY_COMPONENTS || query.exclude.size() > MAX_RAW_QUERY_COMPONENTS)
+			return;
+		m_valid = true;
+		const uint32_t n = static_cast<uint32_t>(columnCount);
+		m_columnCount = n;
+		ComponentManager& components = *universe.getComponentManager();
+
 		for (uint32_t c = 0; c < n; ++c)
 		{
 			detail::checkAccessRaw(query.components[c], ((query.writeMask >> c) & 1) != 0);
-			sets[c] = m_componentManager.findStorage(query.components[c]);
-			if (!sets[c])
-				return true; /*nothing of this type exists: zero chunks*/
-			strides[c] = sets[c]->componentSize();
+			m_sets[c] = components.findStorage(query.components[c]);
+			if (!m_sets[c])
+				return; /*nothing of this type exists: zero chunks*/
+			m_strides[c] = m_sets[c]->componentSize();
 		}
-		const SparseSet* excluded[MAX_RAW_QUERY_COMPONENTS];
-		uint32_t excludedCount = 0;
 		for (const uint64_t id : query.exclude)
-			if (const SparseSet* s = m_componentManager.findStorage(id))
-				excluded[excludedCount++] = s;
+			if (const SparseSet* set = components.findStorage(id))
+				m_excluded[m_excludedCount++] = set;
 
-		const SparseSet* driver = sets[0];
+		m_driver = m_sets[0];
 		for (uint32_t c = 1; c < n; ++c)
-			if (sets[c]->size() < driver->size())
-				driver = sets[c];
+			if (m_sets[c]->size() < m_driver->size())
+				m_driver = m_sets[c];
 
 		/*Contiguous when every visited slot lines up: one type, or an owning group of exactly these types.*/
-		bool contiguous = excludedCount == 0 && n == 1;
-		uint32_t count = driver->size();
-		if (n > 1 && excludedCount == 0)
+		m_contiguous = m_excludedCount == 0 && n == 1;
+		m_count = m_driver->size();
+		if (n > 1 && m_excludedCount == 0)
 		{
-			const Group* group = sets[0]->group();
+			const Group* group = m_sets[0]->group();
 			bool allOwned = group != nullptr;
 			for (uint32_t c = 1; c < n && allOwned; ++c)
-				allOwned = sets[c]->group() == group;
+				allOwned = m_sets[c]->group() == group;
 			if (allOwned && group->owned().size() == n)
 			{
-				contiguous = true;
-				count = group->size();
+				m_contiguous = true;
+				m_count = group->size();
 			}
 		}
-		if (count == 0)
-			return true;
+		if (m_count == 0)
+			return;
 
-		std::optional<SparseSet::IterationGuard> guards[MAX_RAW_QUERY_COMPONENTS];
 		for (uint32_t c = 0; c < n; ++c)
-			guards[c].emplace(*sets[c]);
+			m_guards[c].emplace(*m_sets[c]);
 
-		RawChunk chunk;
-		chunk.columnCount = n;
-		chunk.columns = columns;
-		chunk.strides = strides;
-		chunk.contiguous = contiguous;
-
-		if (contiguous)
+		if (m_contiguous)
 		{
-			const uint32_t step = chunkSize == 0 ? count : chunkSize;
-			const Entity* entities = sets[0]->entities().data();
-			for (uint32_t begin = 0; begin < count; begin += step)
-			{
-				const uint32_t end = std::min(begin + step, count);
-				for (uint32_t c = 0; c < n; ++c)
-					columns[c] = static_cast<std::byte*>(sets[c]->rawData()) + static_cast<size_t>(begin) * strides[c];
-				chunk.entities = entities + begin;
-				chunk.count = end - begin;
-				func(context, chunk);
-			}
-			return true;
+			m_step = chunkSize == 0 ? m_count : chunkSize;
+			return;
 		}
 
 		/*Gather: walk the smallest storage, keep entities that have every type, and pass their slots. Small
-		  queries use stack buffers, so typical calls do not allocate.*/
-		constexpr uint32_t STACK_CHUNK = 256;
-		constexpr uint32_t STACK_COLUMNS = 8;
-		const uint32_t step = chunkSize == 0 ? STACK_CHUNK : chunkSize;
-		Entity stackEntities[STACK_CHUNK];
-		uint32_t stackSlots[STACK_COLUMNS * STACK_CHUNK];
-		std::vector<Entity> heapEntities;
-		std::vector<uint32_t> heapSlots;
-		Entity* gathered = stackEntities;
-		uint32_t* slotStorage = stackSlots;
-		if (step > STACK_CHUNK || n > STACK_COLUMNS)
+		  queries use the iterator's own buffers, so typical queries do not allocate.*/
+		m_step = chunkSize == 0 ? INLINE_CHUNK : chunkSize;
+		m_gathered = m_inlineEntities;
+		uint32_t* slotStorage = m_inlineSlots;
+		if (m_step > INLINE_CHUNK || n > INLINE_COLUMNS)
 		{
-			heapEntities.resize(step);
-			heapSlots.resize(static_cast<size_t>(step) * n);
-			gathered = heapEntities.data();
-			slotStorage = heapSlots.data();
+			m_heapEntities.resize(m_step);
+			m_heapSlots.resize(static_cast<size_t>(m_step) * n);
+			m_gathered = m_heapEntities.data();
+			slotStorage = m_heapSlots.data();
 		}
-		uint32_t* slotColumns[MAX_RAW_QUERY_COMPONENTS];
 		for (uint32_t c = 0; c < n; ++c)
 		{
-			slotColumns[c] = slotStorage + static_cast<size_t>(c) * step;
-			columns[c] = sets[c]->rawData();
+			m_slotColumns[c] = slotStorage + static_cast<size_t>(c) * m_step;
+			m_columns[c] = m_sets[c]->rawData();
 		}
-		chunk.entities = gathered;
-		chunk.slots = slotColumns;
+	}
 
-		const Entity* entities = driver->entities().data();
-		uint32_t filled = 0;
-		for (uint32_t i = 0; i < count; ++i)
+	RawQueryIterator::~RawQueryIterator() = default;
+
+	bool RawQueryIterator::next(RawChunk& chunk)
+	{
+		if (m_position >= m_count)
+			return false;
+		const uint32_t n = m_columnCount;
+		chunk.columnCount = n;
+		chunk.columns = m_columns;
+		chunk.strides = m_strides;
+		chunk.contiguous = m_contiguous;
+
+		if (m_contiguous)
 		{
+			const uint32_t begin = m_position;
+			const uint32_t end = std::min(begin + m_step, m_count);
+			for (uint32_t c = 0; c < n; ++c)
+				m_columns[c] = static_cast<std::byte*>(m_sets[c]->rawData()) + static_cast<size_t>(begin) * m_strides[c];
+			chunk.entities = m_sets[0]->entities().data() + begin;
+			chunk.count = end - begin;
+			chunk.slots = nullptr;
+			m_position = end;
+			return true;
+		}
+
+		/*Locals, not members, in the loop: the slot stores are uint32_t writes the compiler would
+		  otherwise have to assume change m_position and m_count.*/
+		const Entity* entities = m_driver->entities().data();
+		const uint32_t count = m_count;
+		const uint32_t step = m_step;
+		const uint32_t excludedCount = m_excludedCount;
+		Entity* gathered = m_gathered;
+		uint32_t position = m_position;
+		uint32_t filled = 0;
+		while (position < count && filled < step)
+		{
+			const uint32_t i = position++;
 			const Entity ent = entities[i];
 			bool skip = false;
 			for (uint32_t x = 0; x < excludedCount && !skip; ++x)
-				skip = excluded[x]->contains(ent);
+				skip = m_excluded[x]->contains(ent);
 			for (uint32_t c = 0; c < n && !skip; ++c)
 			{
-				const uint32_t slot = sets[c]->slotOf(ent, i);
+				const uint32_t slot = m_sets[c]->slotOf(ent, i);
 				skip = slot == SparseSet::NPOS;
-				slotColumns[c][filled] = slot;
+				m_slotColumns[c][filled] = slot;
 			}
 			if (skip)
 				continue;
 			gathered[filled++] = ent;
-			if (filled == step)
-			{
-				chunk.count = filled;
-				func(context, chunk);
-				filled = 0;
-			}
 		}
-		if (filled > 0)
-		{
-			chunk.count = filled;
-			func(context, chunk);
-		}
+		m_position = position;
+		if (filled == 0)
+			return false;
+		chunk.entities = m_gathered;
+		chunk.slots = m_slotColumns;
+		chunk.count = filled;
 		return true;
 	}
 

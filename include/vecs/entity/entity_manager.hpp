@@ -28,7 +28,7 @@ namespace VECS
 				index = static_cast<uint32_t>(m_generations.size());
 				if (index >= m_indexLimit)
 					return NULL_ENTITY;
-				m_generations.push_back(0);
+				m_generations.push_back(1);
 				m_alivePosition.push_back(NOT_ALIVE);
 			}
 
@@ -51,7 +51,9 @@ namespace VECS
 			m_alive.pop_back();
 
 			m_alivePosition[ent.index] = NOT_ALIVE;
-			++m_generations[ent.index];
+			/*Generation 0 is null: a wrapping counter skips it.*/
+			if (++m_generations[ent.index] == 0)
+				m_generations[ent.index] = 1;
 			m_free.push_back(ent.index);
 			return true;
 		}

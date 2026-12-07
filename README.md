@@ -3,7 +3,7 @@ Vangoule's Entity Component System. An ECS using modern C++20 features: componen
 
 ## Design
 - **Components** are plain structs deriving from the empty tag `VECS::Component` (no vtable, so no size overhead). Each type is stored packed in its own sparse set, in a 64-byte-aligned array, so iterating one type is a linear walk over contiguous memory.
-- **Entities** are `{index, generation}` handles. Destroying an entity bumps the generation, so stale handles are detected instead of aliasing a recycled entity.
+- **Entities** are `{index, generation}` handles. Destroying an entity bumps the generation, so stale handles are detected instead of aliasing a recycled entity. Generations start at 1, so generation 0 is null: a zero-filled `Entity` (in a zero-initialised component, or one written from another language) is `NULL_ENTITY`, never entity 0.
 - **Structural changes** (`attachComponent`, `detachComponent`, `destroyEntity`, `defer`) are deferred to the next `tick()`. They are safe to request while iterating and from any thread. `...Now` / `emplaceComponent` variants apply immediately.
 - **Type IDs** are 64-bit hashes of the type name, computed at compile time. They are the same in every DLL or shared library, so a universe can be shared across module boundaries.
 - **Events** are dispatched synchronously and typed. `subscribe()` returns an RAII `Subscription`; `addEventListener()` returns a stable `ListenerId`. `queueEvent()` is thread-safe and delivers on the main thread during the next `ECS::tick`.
@@ -141,6 +141,7 @@ universe->eachChunkRaw({ .components = ids, .exclude = {}, .writeMask = 0b01 }, 
 - A raw query works for any combination of types and up to 64 columns.
 - For a single type, or an owning group of exactly the queried types (with no exclusions), the columns are `contiguous`, so entity `i` is at `columns[c] + i * strides[c]`. Otherwise each column carries the entities' `slots`. `chunk.component(c, i)` handles both cases.
 - There is also a non-template overload, `eachChunkRaw(query, void (*)(void*, const RawChunk&), context, chunkSize)`, for C interop. `eachEntityRaw` calls a function once per entity.
+- `RawQueryIterator(universe, query, chunkSize)` is the same walk driven by the caller: `next(chunk)` gives one batch at a time, so a query can be paused and resumed (an enumerator in a scripting language). Its storages count as iterated for its whole life, so immediate attaches and detaches of those types assert until it is destroyed; a chunk's pointers last until the next `next()`.
 - Systems declare access by ID with `access.reads(id)` / `access.writes(id)`. In debug builds, raw access is checked against that declaration, just like typed access.
 
 ## Strict mode: trivial components only
