@@ -318,6 +318,32 @@ namespace VECS
 			return true;
 		}
 
+		/*Storages filled in the same order (entities given their components together) hold the
+		  same entities at the same slots: when every one matches the driver over the next batch
+		  (one memcmp each), the batch is handed over as plain arrays, with nothing gathered.*/
+		if (m_excludedCount == 0)
+		{
+			const uint32_t begin = m_position;
+			const uint32_t end = std::min(begin + m_step, m_count);
+			const Entity* driverEntities = m_driver->entities().data() + begin;
+			bool inStep = true;
+			for (uint32_t c = 0; c < n && inStep; ++c)
+				inStep = m_sets[c] == m_driver
+					|| (m_sets[c]->size() >= end && std::memcmp(m_sets[c]->entities().data() + begin, driverEntities, sizeof(Entity) * (end - begin)) == 0);
+			if (inStep)
+			{
+				for (uint32_t c = 0; c < n; ++c)
+					m_runColumns[c] = static_cast<std::byte*>(m_columns[c]) + static_cast<size_t>(begin) * m_strides[c];
+				chunk.columns = m_runColumns;
+				chunk.contiguous = true;
+				chunk.entities = driverEntities;
+				chunk.count = end - begin;
+				chunk.slots = nullptr;
+				m_position = end;
+				return true;
+			}
+		}
+
 		/*Locals, not members, in the loop: the slot stores are uint32_t writes the compiler would
 		  otherwise have to assume change m_position and m_count.*/
 		const Entity* entities = m_driver->entities().data();
@@ -349,26 +375,6 @@ namespace VECS
 			return false;
 		chunk.entities = m_gathered;
 		chunk.count = filled;
-		/*Storages filled in the same order (entities given their components together) yield runs of
-		  consecutive slots: such a batch is handed over as plain arrays, so the caller walks it like
-		  one type instead of reading every slot back.*/
-		bool runs = true;
-		for (uint32_t c = 0; c < n && runs; ++c)
-		{
-			const uint32_t* slots = m_slotColumns[c];
-			const uint32_t first = slots[0];
-			for (uint32_t k = 1; k < filled && runs; ++k)
-				runs = slots[k] == first + k;
-		}
-		if (runs)
-		{
-			for (uint32_t c = 0; c < n; ++c)
-				m_runColumns[c] = static_cast<std::byte*>(m_columns[c]) + static_cast<size_t>(m_slotColumns[c][0]) * m_strides[c];
-			chunk.columns = m_runColumns;
-			chunk.slots = nullptr;
-			chunk.contiguous = true;
-			return true;
-		}
 		chunk.slots = m_slotColumns;
 		return true;
 	}
