@@ -982,7 +982,13 @@ TEST(type_ids_are_compile_time_names)
 	static_assert(typeHash<Position> != typeHash<Velocity>);
 	static_assert(typeHash<Position> == typeHash<const Position>);
 	static_assert(typeHash<Position> == detail::fnv1a("Position")); // the same value in every module (DLL safe)
+	static_assert(typeNameCheck<Position> != typeNameCheck<Velocity> && typeNameCheck<Position> != typeHash<Position>);
 	CHECK(typeName<int>() == "int");
+	// A storage keeps its type's name check, which typed lookups compare.
+	EventManager events;
+	Universe u(events);
+	u.registerComponents<Position>();
+	CHECK(u.getComponentManager()->findStorage(typeHash<Position>)->nameCheck() == typeNameCheck<Position>);
 }
 
 TEST(type_map_insert_find_grow)

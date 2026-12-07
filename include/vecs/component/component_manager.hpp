@@ -101,7 +101,7 @@ namespace VECS
 			if (!slot)
 				return nullptr;
 #if VECS_DEBUG_CHECKS
-			VECS_ASSERT((*slot)->typeName() == typeName<ComponentType>(),
+			VECS_ASSERT((*slot)->nameCheck() == typeNameCheck<ComponentType>,
 				"Two component types have the same type hash (same fully qualified name?)");
 			VECS_ASSERT(!(*slot)->runtimeType(), "A run-time component type was registered with this C++ type's ID");
 #endif

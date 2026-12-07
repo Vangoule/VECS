@@ -67,13 +67,15 @@ namespace VECS
 	public:
 		static constexpr uint32_t NPOS = UINT32_MAX;
 
-		SparseSet(uint64_t typeId, std::string_view typeName) : m_typeId(typeId), m_typeName(typeName) {}
+		SparseSet(uint64_t typeId, std::string_view typeName) : m_typeId(typeId), m_typeName(typeName), m_nameCheck(detail::nameCheck(typeName)) {}
 		SparseSet(const SparseSet&) = delete;
 		SparseSet& operator=(const SparseSet&) = delete;
 		virtual ~SparseSet() = default;
 
 		uint64_t typeId() const { return m_typeId; }
 		std::string_view typeName() const { return m_typeName; }
+		/*detail::nameCheck(typeName()): equal to typeNameCheck<T> for the type T it was made for.*/
+		uint64_t nameCheck() const { return m_nameCheck; }
 
 		/*Dense slot of the entity, or NPOS. Checks the generation, so stale entities are never found.*/
 		uint32_t slotOf(Entity ent) const
@@ -269,6 +271,7 @@ namespace VECS
 		Group* m_group = nullptr;
 		uint64_t m_typeId;
 		std::string_view m_typeName;
+		uint64_t m_nameCheck;
 #if VECS_DEBUG_CHECKS
 		std::shared_ptr<const void> m_lifetime = std::make_shared<char>(char{});
 #endif

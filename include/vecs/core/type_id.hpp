@@ -45,6 +45,20 @@ namespace VECS
 			return hash == 0 ? 1 : hash; /*0 is reserved for empty map slots*/
 		}
 
+		/*A second, independent hash of a name (FNV-1a from another basis, in reverse): two names whose
+		  fnv1a collide almost never collide here too, so comparing it detects a type-hash collision
+		  with one integer compare instead of a string compare.*/
+		constexpr uint64_t nameCheck(std::string_view text)
+		{
+			uint64_t hash = 0x84222325cbf29ce4ull;
+			for (size_t i = text.size(); i-- > 0;)
+			{
+				hash ^= static_cast<unsigned char>(text[i]);
+				hash *= 1099511628211ull;
+			}
+			return hash;
+		}
+
 		template<typename... Ts>
 		inline constexpr bool areUnique = true;
 
@@ -66,6 +80,10 @@ namespace VECS
 	   namespaces of different files) collide; debug builds detect this and assert. */
 	template<typename T>
 	inline constexpr uint64_t typeHash = detail::fnv1a(typeName<std::remove_cv_t<T>>());
+
+	/* detail::nameCheck of T's name: storages keep it, so debug checks find a typeHash collision cheaply. */
+	template<typename T>
+	inline constexpr uint64_t typeNameCheck = detail::nameCheck(typeName<std::remove_cv_t<T>>());
 
 	namespace detail
 	{
