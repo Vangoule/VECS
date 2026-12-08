@@ -5,6 +5,13 @@ namespace VECS
 	namespace
 	{
 		thread_local bool t_insideJob = false;
+
+		struct InsideJobGuard
+		{
+			bool previous = t_insideJob;
+			InsideJobGuard() { t_insideJob = true; }
+			~InsideJobGuard() { t_insideJob = previous; }
+		};
 	}
 
 	bool ThreadPool::insideParallelWork()
@@ -19,6 +26,11 @@ namespace VECS
 			m_workers.emplace_back([this] { workerLoop(); });
 	}
 
+	ThreadPool::ThreadPool(const ParallelExecutor& executor)
+		: m_executor(executor)
+	{
+	}
+
 	ThreadPool::~ThreadPool()
 	{
 		{
@@ -30,33 +42,49 @@ namespace VECS
 			worker.join();
 	}
 
+	void ThreadPool::runChunk(Job& job, uint32_t chunk)
+	{
+		const uint32_t begin = chunk * job.grain;
+		const uint32_t end = std::min(begin + job.grain, job.count);
+		detail::RequestScope scope(detail::chunkContext(job.fork, chunk));
+		try
+		{
+			job.invoke(job.context, begin, end);
+		}
+		catch (...)
+		{
+			std::lock_guard lock(job.errorLock);
+			if (!job.error)
+				job.error = std::current_exception();
+		}
+	}
+
+	void ThreadPool::runExternalChunk(void* chunkCtx, uint32_t chunk)
+	{
+		InsideJobGuard guard;
+		runChunk(*static_cast<Job*>(chunkCtx), chunk);
+	}
+
 	void ThreadPool::runChunks(Job& job)
 	{
-		const bool wasInside = t_insideJob;
-		t_insideJob = true;
+		InsideJobGuard guard;
 		for (uint32_t chunk; (chunk = job.nextChunk.fetch_add(1, std::memory_order_relaxed)) < job.chunks;)
 		{
-			const uint32_t begin = chunk * job.grain;
-			const uint32_t end = std::min(begin + job.grain, job.count);
-			detail::RequestScope scope(detail::chunkContext(job.fork, chunk));
-			try
-			{
-				job.invoke(job.context, begin, end);
-			}
-			catch (...)
-			{
-				std::lock_guard lock(job.errorLock);
-				if (!job.error)
-					job.error = std::current_exception();
-			}
+			runChunk(job, chunk);
 			job.completedChunks.fetch_add(1, std::memory_order_acq_rel);
 		}
-		t_insideJob = wasInside;
 	}
 
 	void ThreadPool::submitAndWait(Job& job)
 	{
 		std::lock_guard submit(m_submitLock, std::adopt_lock);
+		if (m_executor.runChunks)
+		{
+			m_executor.runChunks(m_executor.user, job.chunks, &ThreadPool::runExternalChunk, &job);
+			if (job.error)
+				std::rethrow_exception(job.error);
+			return;
+		}
 		{
 			std::lock_guard lock(m_mutex);
 			m_job = &job;

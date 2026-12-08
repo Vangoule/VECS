@@ -12,8 +12,12 @@ namespace VECS
 {
 	struct ECSConfig
 	{
-		/*Worker threads in addition to the calling thread (0 = run everything on the calling thread).*/
+		/*Worker threads in addition to the calling thread (0 = run everything on the calling thread).
+		  Ignored when `executor.runChunks` is set.*/
 		uint32_t workerThreads = ThreadPool::defaultWorkerCount();
+		/*Optional external parallel executor (e.g. an engine job system). When set, VECS spawns no
+		  worker threads of its own and runs parallelFor chunks through it.*/
+		ParallelExecutor executor;
 		/*Seconds per UpdatePhase::Fixed step.*/
 		float fixedTimestep = 1.0f / 60.0f;
 		/*Upper bound on fixed steps in one tick; time beyond it is dropped so a slow frame cannot snowball.*/

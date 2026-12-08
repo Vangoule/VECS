@@ -4,7 +4,8 @@ namespace VECS
 {
 	ECS::ECS(const ECSConfig& config)
 		: m_config(config),
-		  m_threadPool(config.workerThreads > 0 ? std::make_unique<ThreadPool>(config.workerThreads) : nullptr),
+		  m_threadPool(config.executor.runChunks ? std::make_unique<ThreadPool>(config.executor)
+		               : (config.workerThreads > 0 ? std::make_unique<ThreadPool>(config.workerThreads) : nullptr)),
 		  m_systemManager(m_eventManager)
 	{
 		m_systemManager.setThreadPool(m_threadPool.get());

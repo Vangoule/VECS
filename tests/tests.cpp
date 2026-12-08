@@ -1162,6 +1162,95 @@ TEST(thread_pool_parallel_for)
 	CHECK(after.load() == 100);
 }
 
+TEST(thread_pool_external_executor)
+{
+	struct CustomRunner
+	{
+		std::atomic<int> calls{ 0 };
+		static void run(void* user, uint32_t chunkCount, ParallelExecutor::ChunkFn fn, void* chunkCtx)
+		{
+			auto* self = static_cast<CustomRunner*>(user);
+			self->calls.fetch_add(1, std::memory_order_relaxed);
+			// Run chunks across two worker threads in reverse order to exercise thread safety and ordering.
+			std::atomic<uint32_t> next{ 0 };
+			auto worker = [&] {
+				for (uint32_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < chunkCount;)
+					fn(chunkCtx, chunkCount - 1 - i);
+			};
+			std::thread t1(worker);
+			std::thread t2(worker);
+			t1.join();
+			t2.join();
+		}
+	} runner;
+
+	ParallelExecutor exec;
+	exec.runChunks = &CustomRunner::run;
+	exec.user = &runner;
+	exec.concurrency = 2;
+
+	ThreadPool pool(exec);
+	CHECK(pool.concurrency() == 2);
+
+	std::vector<std::atomic<int>> hits(2000);
+	pool.parallelFor(2000, 100, [&](uint32_t b, uint32_t e) {
+		CHECK(ThreadPool::insideParallelWork());
+		for (uint32_t i = b; i < e; ++i) hits[i].fetch_add(1, std::memory_order_relaxed);
+	});
+	CHECK(runner.calls.load() == 1);
+	bool once = true;
+	for (auto& h : hits) once = once && h.load() == 1;
+	CHECK(once);
+
+	// Nested parallelFor inside an externally dispatched chunk runs inline and does not re-enter runChunks.
+	std::atomic<int> nested{ 0 };
+	pool.parallelFor(8, 1, [&](uint32_t b, uint32_t e) {
+		for (uint32_t i = b; i < e; ++i)
+			pool.parallelFor(10, 1, [&](uint32_t nb, uint32_t ne) { nested.fetch_add(static_cast<int>(ne - nb)); });
+	});
+	CHECK(nested.load() == 80);
+	CHECK(runner.calls.load() == 2);
+
+	// Exceptions thrown inside external chunks propagate to the caller and leave the pool usable.
+	bool caught = false;
+	try { pool.parallelFor(40, 2, [](uint32_t b, uint32_t) { if (b == 14) throw std::runtime_error("ext"); }); }
+	catch (const std::runtime_error&) { caught = true; }
+	CHECK(caught);
+	std::atomic<int> after{ 0 };
+	pool.parallelFor(40, 5, [&](uint32_t b, uint32_t e) { after.fetch_add(static_cast<int>(e - b)); });
+	CHECK(after.load() == 40);
+
+	// ECSConfig::executor produces bit-identical deferred request order and state hash vs serial execution.
+	auto runScenario = [](const ECSConfig& config) {
+		ECS ecs(config);
+		Universe* u = ecs.createUniverse();
+		u->registerComponents<Velocity>();
+		std::vector<Entity> entities(1000);
+		u->createEntities(entities);
+		u->attachComponents<Position>(entities, Position(1.0f, 2.0f, 3.0f));
+		std::vector<uint32_t> order;
+		u->parallelEachComponent<Position>([&](Entity e, Position& p) {
+			p.x += static_cast<float>(e.index);
+			if (e.index % 7 == 0)
+				u->defer([&order, id = e.index](Universe&) { order.push_back(id); });
+			if (e.index % 5 == 0)
+				u->attachComponent(e, Velocity(static_cast<float>(e.index), 0.0f, 0.0f));
+		}, 64);
+		ecs.flush();
+		return std::pair{ u->hashState(), std::move(order) };
+	};
+
+	ECSConfig serialCfg;
+	serialCfg.workerThreads = 0;
+	ECSConfig extCfg;
+	extCfg.workerThreads = 0;
+	extCfg.executor = exec;
+	const auto [serialHash, serialOrder] = runScenario(serialCfg);
+	const auto [extHash, extOrder] = runScenario(extCfg);
+	CHECK(extHash == serialHash);
+	CHECK(extOrder == serialOrder);
+}
+
 TEST(parallel_iteration_matches_serial)
 {
 	ThreadPool pool(4);

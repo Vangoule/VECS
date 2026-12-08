@@ -14,10 +14,23 @@
 
 namespace VECS
 {
-	/* Fixed set of worker threads that run one parallelFor at a time. The calling thread works too.
-	   parallelFor never allocates. A parallelFor started from inside another one (e.g. a parallel system that
-	   calls parallelEachComponent), or while another thread's job is running, runs inline on the caller,
-	   so nesting is always safe and can never deadlock. */
+	/* Optional external parallel executor: lets an engine run VECS's parallelFor chunks on its own
+	   job system without VECS spawning worker threads or depending on any external threading library. */
+	struct ParallelExecutor
+	{
+		using ChunkFn = void (*)(void* chunkCtx, uint32_t chunk);
+		/* Must call fn(chunkCtx, chunk) once for every chunk in [0, chunkCount) and wait until all
+		   chunks have finished before returning. Chunks may run on any thread, in any order. */
+		void (*runChunks)(void* user, uint32_t chunkCount, ChunkFn fn, void* chunkCtx) = nullptr;
+		void* user = nullptr;
+		/* Threads that execute work, including the caller (reported by ThreadPool::concurrency()). */
+		uint32_t concurrency = 1;
+	};
+
+	/* Fixed set of worker threads (or an external ParallelExecutor) that run one parallelFor at a time.
+	   The calling thread works too. parallelFor never allocates. A parallelFor started from inside another
+	   one (e.g. a parallel system that calls parallelEachComponent), or while another thread's job is
+	   running, runs inline on the caller, so nesting is always safe and can never deadlock. */
 	VECS_DLL_WARNINGS_PUSH
 	class VECS_API ThreadPool
 	{
@@ -30,12 +43,17 @@ namespace VECS
 		}
 
 		explicit ThreadPool(uint32_t workerThreads = defaultWorkerCount());
+		explicit ThreadPool(const ParallelExecutor& executor);
 		~ThreadPool();
 		ThreadPool(const ThreadPool&) = delete;
 		ThreadPool& operator=(const ThreadPool&) = delete;
 
 		/* Threads that execute work, including the caller. */
-		uint32_t concurrency() const { return static_cast<uint32_t>(m_workers.size()) + 1; }
+		uint32_t concurrency() const
+		{
+			return m_executor.runChunks ? std::max<uint32_t>(m_executor.concurrency, 1u)
+			                            : static_cast<uint32_t>(m_workers.size()) + 1;
+		}
 
 		/* Calls func(begin, end) for consecutive ranges of [0, count) of at most `grain` items, spread across
 		   all threads, and returns when every range is done. Exceptions are rethrown on the caller. */
@@ -55,7 +73,8 @@ namespace VECS
 			/*Each chunk queues its deferred requests under its own key, so the result is the same however
 			  the chunks are spread over threads, including when they all run inline here.*/
 			const RequestKey fork = detail::forkRequests();
-			if (m_workers.empty() || chunks == 1 || insideParallelWork() || !m_submitLock.try_lock())
+			const bool hasExecutor = m_executor.runChunks != nullptr;
+			if ((!hasExecutor && m_workers.empty()) || chunks == 1 || insideParallelWork() || !m_submitLock.try_lock())
 			{
 				runInline(count, grain, chunks, fork, func);
 				return;
@@ -106,9 +125,12 @@ namespace VECS
 		};
 
 		void submitAndWait(Job& job);
+		static void runChunk(Job& job, uint32_t chunk);
+		static void runExternalChunk(void* chunkCtx, uint32_t chunk);
 		void runChunks(Job& job);
 		void workerLoop();
 
+		ParallelExecutor m_executor;
 		std::vector<std::thread> m_workers;
 		std::mutex m_mutex;
 		std::condition_variable m_wake;
